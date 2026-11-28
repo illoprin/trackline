@@ -7,7 +7,8 @@
 //!
 //! Automation ids: `removeSilence.threshold`, `removeSilence.preRoll`, `removeSilence.postRoll`,
 //! `removeSilence.hold`, `removeSilence.removeEmptySpace`, `removeSilence.crossfade`,
-//! `removeSilence.info`, `removeSilence.ok` (Apply), `removeSilence.cancel`.
+//! `removeSilence.crossfadeMs`, `removeSilence.info`, `removeSilence.ok` (Apply),
+//! `removeSilence.cancel`.
 
 use serde_json::{Value, json};
 
@@ -98,6 +99,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut d = app.ui.remove_silence.clone();
     let max_roll = (filmcraft_engine::remove_silence::MAX_ROLL_SECONDS * 1000.0).round();
     let max_hold = (filmcraft_engine::remove_silence::MAX_HOLD_SECONDS * 1000.0).round();
+    let min_fade = filmcraft_engine::remove_silence::MIN_CROSSFADE_MS;
+    let max_fade = filmcraft_engine::remove_silence::MAX_CROSSFADE_MS;
     let mut apply = false;
     let mut cancel = false;
     let mut elems: Vec<(String, egui::Rect, String)> = Vec::new();
@@ -125,6 +128,10 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 ui.label(tl!("Hold Pauses (ms):"));
                 let r = ui.add(crate::widgets::number_drag(&mut d.hold_ms).speed(5.0).range(0.0..=max_hold).suffix(" ms"));
                 elems.push(("removeSilence.hold".into(), r.rect, format!("{:.0} ms", d.hold_ms)));
+                ui.end_row();
+                ui.label(tl!("Crossfade (ms):"));
+                let r = ui.add_enabled(d.crossfade, crate::widgets::number_drag(&mut d.crossfade_ms).speed(5.0).range(min_fade..=max_fade).suffix(" ms"));
+                elems.push(("removeSilence.crossfadeMs".into(), r.rect, format!("{:.0} ms", d.crossfade_ms)));
                 ui.end_row();
             });
             let r = ui.checkbox(&mut d.remove_empty_space, tl!("Remove Empty Space"));
@@ -187,6 +194,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             "holdMs": d.hold_ms,
             "removeEmptySpace": d.remove_empty_space,
             "crossfade": d.crossfade,
+            "crossfadeMs": d.crossfade_ms,
         });
         match app.session.execute("clip.removeSilence", p) {
             Ok(v) => app.ui.status = tlf!("Removed {n} silent segment(s)", n = v["removed"].as_u64().unwrap_or(0)),

@@ -905,8 +905,10 @@ pub struct RemoveSilenceDraft {
     pub hold_ms: f64,
     /// Close the gaps the removal leaves (ripple) instead of leaving them.
     pub remove_empty_space: bool,
-    /// Add a short linear fade at each cut the removal makes.
+    /// Add a short linear fade-in at the start of each piece the removal leaves.
     pub crossfade: bool,
+    /// Length of that fade-in, in milliseconds (20–300).
+    pub crossfade_ms: f64,
     /// Preview: the timeline ranges Apply will remove, as `(start, end)` ticks.
     #[serde(skip)]
     pub ranges: Vec<(i64, i64)>,
@@ -943,6 +945,7 @@ impl Default for RemoveSilenceDraft {
             hold_ms: 400.0,
             remove_empty_space: true,
             crossfade: false,
+            crossfade_ms: 50.0,
             ranges: Vec::new(),
             kept: Vec::new(),
             tracks: Vec::new(),
