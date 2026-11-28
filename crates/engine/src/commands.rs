@@ -2024,7 +2024,7 @@ fn build() -> Vec<CommandSpec> {
             let path = str_p(p, "path").ok_or_else(|| bad("file.saveAs", "need `path`"))?.to_string();
             write_project(s, &path, true)
         }),
-        cmd!("file.saveCopy", "Save a Copy…", ["File"], Some("Cmd+Alt+S"), r#"{"path":str}"#, always, |s, p| {
+        cmd!("file.saveCopy", "Save a Copy…", ["File"], Some("Cmd+Shift+Alt+S"), r#"{"path":str}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("file.saveCopy", "need `path`"))?.to_string();
             write_project(s, &path, false)
         }),

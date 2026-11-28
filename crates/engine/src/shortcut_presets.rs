@@ -70,7 +70,7 @@ pub const PREMIERE: &[Entry] = &[
     ("file.open", "Cmd+O", ""),
     ("file.save", "Cmd+S", ""),
     ("file.saveAs", "Cmd+Shift+S", ""),
-    ("file.saveCopy", "Cmd+Alt+S", ""),
+    ("file.saveCopy", "Cmd+Shift+Alt+S", ""),
     ("file.import", "Cmd+I", ""),
     ("mode.export", "Cmd+M", ""),
     // Edit

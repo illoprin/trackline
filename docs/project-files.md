@@ -112,7 +112,7 @@ to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't
 |---|---|---|
 | `file.save {path?}` | File ▸ Save (⌘S) | write to the project's path (or `path`) |
 | `file.saveAs {path}` | File ▸ Save As… (⇧⌘S) | write and adopt the new path |
-| `file.saveCopy {path}` | File ▸ Save a Copy… (⌥⌘S) | write a copy; the project keeps its path and unsaved state |
+| `file.saveCopy {path}` | File ▸ Save a Copy… (⌥⇧⌘S) | write a copy; the project keeps its path and unsaved state |
 | `file.revert` | File ▸ Revert | reload the last saved version, discarding changes |
 | `file.open {path}` | File ▸ Open Project… (⌘O) | returns `{schemaVersion, migrated}` |
 
