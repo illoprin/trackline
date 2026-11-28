@@ -563,7 +563,7 @@ pub struct UiState {
     /// Audio Gain dialog draft (mode, dB values).
     #[serde(default)]
     pub audio_gain: AudioGainDraft,
-    /// Remove Silence dialog draft (threshold, padding, the ranges to remove).
+    /// Remove Silence dialog draft (threshold, pre-roll / post-roll / hold, the ranges to remove).
     #[serde(default)]
     pub remove_silence: RemoveSilenceDraft,
     /// Add Tracks dialog draft.
@@ -888,7 +888,7 @@ pub struct AudioGainDraft {
 }
 
 /// The Remove Silence dialog (Clip ▸ Remove Silence…): the parameters being edited and the preview
-/// of the ranges Apply will delete, drawn red on the Timeline.
+/// of the ranges Apply will delete and the speech it will keep, drawn on the Timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RemoveSilenceDraft {
@@ -897,13 +897,22 @@ pub struct RemoveSilenceDraft {
     pub open: bool,
     /// Threshold in dBFS: frames whose peak is below it are silence.
     pub threshold_db: f64,
-    /// Frames added before and after each silent run (capped at two seconds).
-    pub padding_frames: i64,
+    /// Milliseconds of silence kept before the speech after a gap.
+    pub pre_roll_ms: f64,
+    /// Milliseconds of silence kept after the speech before a gap.
+    pub post_roll_ms: f64,
+    /// Gaps shorter than this many milliseconds are micro-pauses and are kept.
+    pub hold_ms: f64,
     /// Close the gaps the removal leaves (ripple) instead of leaving them.
     pub remove_empty_space: bool,
+    /// Add a short linear fade at each cut the removal makes.
+    pub crossfade: bool,
     /// Preview: the timeline ranges Apply will remove, as `(start, end)` ticks.
     #[serde(skip)]
     pub ranges: Vec<(i64, i64)>,
+    /// Preview: the speech that stays, as `(start, end)` ticks.
+    #[serde(skip)]
+    pub kept: Vec<(i64, i64)>,
     /// Preview: the track ids the ranges are removed from.
     #[serde(skip)]
     pub tracks: Vec<u64>,
@@ -913,6 +922,12 @@ pub struct RemoveSilenceDraft {
     /// Preview: the total time the ranges cover.
     #[serde(skip)]
     pub seconds: f64,
+    /// Preview: how many speech ranges stay.
+    #[serde(skip)]
+    pub kept_count: usize,
+    /// Preview: the total time the speech covers.
+    #[serde(skip)]
+    pub kept_seconds: f64,
     /// A message for the user (nothing found, a failure).
     #[serde(skip)]
     pub message: String,
@@ -923,12 +938,18 @@ impl Default for RemoveSilenceDraft {
         Self {
             open: false,
             threshold_db: -40.0,
-            padding_frames: 0,
+            pre_roll_ms: 150.0,
+            post_roll_ms: 250.0,
+            hold_ms: 400.0,
             remove_empty_space: true,
+            crossfade: false,
             ranges: Vec::new(),
+            kept: Vec::new(),
             tracks: Vec::new(),
             count: 0,
             seconds: 0.0,
+            kept_count: 0,
+            kept_seconds: 0.0,
             message: String::new(),
         }
     }

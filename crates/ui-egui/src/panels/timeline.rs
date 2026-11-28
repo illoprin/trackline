@@ -707,18 +707,25 @@ fn draw_clips(
                 app.auto.add(&format!("timeline.clip.{}.copy", cid.0), body.intersect(content), &it.name);
             }
         }
-        // Remove Silence preview: the segments Apply will delete, red with a white outline
+        // Remove Silence preview: the speech Apply keeps (green) and the segments it deletes (red),
+        // each with a white outline
         let rs = &app.ui.remove_silence;
         if rs.open && rs.tracks.contains(&r.track.0) {
-            for &(a, b) in &rs.ranges {
-                let x0 = layout.x_of(Tick(a)).max(content.min.x);
-                let x1 = layout.x_of(Tick(b)).min(content.max.x);
-                if x1 > x0 {
-                    let rect = Rect::from_min_max(pos2(x0, row.min.y + 1.0), pos2(x1, row.max.y - 1.0));
-                    p.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0xe8, 0x30, 0x30, 90));
-                    p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 160)), StrokeKind::Inside);
+            let paint = |ranges: &[(i64, i64)], fill: Color32| {
+                for &(a, b) in ranges {
+                    let x0 = layout.x_of(Tick(a)).max(content.min.x);
+                    let x1 = layout.x_of(Tick(b)).min(content.max.x);
+                    if x1 > x0 {
+                        let rect = Rect::from_min_max(pos2(x0, row.min.y + 1.0), pos2(x1, row.max.y - 1.0));
+                        p.rect_filled(rect, 0.0, fill);
+                        p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 160)), StrokeKind::Inside);
+                    }
                 }
+            };
+            if r.kind == TrackKind::Audio {
+                paint(&rs.kept, Color32::from_rgba_unmultiplied(0x30, 0xc0, 0x50, 70));
             }
+            paint(&rs.ranges, Color32::from_rgba_unmultiplied(0xe8, 0x30, 0x30, 90));
         }
         paint_track_edits(app, painter, seq, rows, layout, content, vclip, aclip, t, copying);
     }
