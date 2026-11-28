@@ -44,6 +44,7 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
     &[
         ("Enable", "clip.enable"),
         ("Link", "clip.link"),
+        ("Remove Silence…", "clip.removeSilence"),
         ("Group", "clip.group"),
         ("Ungroup", "clip.ungroup"),
         ("Synchronize…", "clip.synchronize"),

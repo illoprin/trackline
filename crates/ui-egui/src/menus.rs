@@ -578,6 +578,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::remix::open(app, ctx);
         }
+        // Remove Silence… from the Clip menu, its shortcut or the clip context menu opens the
+        // dialog; with params the engine command applies directly.
+        "clip.removeSilence" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
+            filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
+            return crate::panels::remove_silence::open(app, ctx);
+        }
         // Add Tracks… from the menu opens the dialog (new tracks after the last ones, as Premiere
         // offers); with params it adds the tracks directly.
         "sequence.addTracks" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
