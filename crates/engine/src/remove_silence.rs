@@ -2,10 +2,11 @@
 //! where the picture is linked to (or selected with) the sound, the matching picture.
 //!
 //! `clip.removeSilence {clips?, thresholdDb=-40, preRollMs=150, postRollMs=250, holdMs=400,
-//! removeEmptySpace=true, crossfade=false}` analyses every selected audio clip (plus the clips
-//! linked to them). Each sequence frame's peak level (clip gain and clip effects included, through
-//! [`filmcraft_render::audio::clip_signal`]) is compared with `thresholdDb` (dBFS). Runs of frames
-//! below the threshold are the silence, shaped by three margins so speech keeps its edges:
+//! removeEmptySpace=true, crossfade=false, crossfadeMs=50}` analyses every selected audio clip
+//! (plus the clips linked to them). Each sequence frame's peak level (clip gain and clip effects
+//! included, through [`filmcraft_render::audio::clip_signal`]) is compared with `thresholdDb`
+//! (dBFS). Runs of frames below the threshold are the silence, shaped by three margins so speech
+//! keeps its edges:
 //!
 //! - **Pre-roll** (`preRollMs`): silence kept before the speech that follows a gap, so the quiet
 //!   plosives and the breath that open a phrase are not clipped;
@@ -20,8 +21,9 @@
 //! - `removeEmptySpace` on: the ranges are **extracted** — removed and the gap closed (ripple);
 //! - `removeEmptySpace` off: the ranges are **lifted** — removed leaving the gap.
 //!
-//! With `crossfade` on, every cut the removal makes gets a short **linear** (Constant Gain) fade:
-//! the piece before the cut fades out and the piece after fades in, so a join does not click.
+//! With `crossfade` on, every piece the removal leaves gets a short **linear** (Constant Gain)
+//! fade-in at its start, so it opens from silence instead of clicking. `crossfadeMs` (20–300 ms)
+//! sets the fade length.
 //!
 //! The picture goes with the sound: a linked video clip's track is affected too, and a selected
 //! video clip is affected even when it is not linked. With no video selected and no linked picture,
@@ -58,9 +60,12 @@ pub const MAX_ROLL_SECONDS: f64 = 2.0;
 /// Hold may reach five seconds.
 pub const MAX_HOLD_SECONDS: f64 = 5.0;
 
-/// Length of the linear fade each cut gets when `crossfade` is on: short enough to smooth a join
-/// without a dip the ear can place.
-const CROSSFADE_MS: f64 = 20.0;
+/// Crossfade length the dialog starts at, in milliseconds.
+pub const DEFAULT_CROSSFADE_MS: f64 = 50.0;
+
+/// Shortest and longest linear fade the dialog offers, in milliseconds.
+pub const MIN_CROSSFADE_MS: f64 = 20.0;
+pub const MAX_CROSSFADE_MS: f64 = 300.0;
 
 /// A `clip.silenceRanges` / `clip.removeSilence` plan: the timeline ranges to remove, the speech
 /// that stays, and the tracks they are removed from.
@@ -258,35 +263,38 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// Add (or replace) a one-sided Constant Gain fade at `clip`'s `edge_in` edge of `track`, over at
-/// most `duration` (and at most the clip). The linear ramp a crossfade join wants.
-fn set_audio_fade(q: &mut Sequence, track: TrackId, clip: ClipId, edge_in: bool, duration: Tick, ctx: &mut edit::EditCtx) {
+/// Add (or replace) a one-sided Constant Gain fade-in at the start of `clip` on `track`, over at
+/// most `duration` (and at most the clip). The linear ramp a crossfaded opening wants.
+fn set_fade_in(q: &mut Sequence, track: TrackId, clip: ClipId, duration: Tick, ctx: &mut edit::EditCtx) {
     let Some(def) = filmcraft_project::vtransition::find_transition("constant_gain", EffectKind::AudioTransition) else { return };
     let Some(tr) = q.track_mut(track) else { return };
-    let Some(it) = tr.item(clip) else { return };
-    let (istart, iend, idur) = (it.start, it.end(), it.duration);
+    let Some((start, idur)) = tr.item(clip).map(|it| (it.start, it.duration)) else { return };
     let dur = duration.min(idur);
     if dur <= Tick::ZERO {
         return;
     }
-    let is_fade = |x: &Transition| {
-        x.effect.def().is_some_and(|d| d.kind == EffectKind::AudioTransition)
-            && if edge_in { x.to == Some(clip) && x.from.is_none() } else { x.from == Some(clip) && x.to.is_none() }
-    };
-    let (start, align, from, to) =
-        if edge_in { (istart, TransitionAlign::StartAtCut, None, Some(clip)) } else { (iend - dur, TransitionAlign::EndAtCut, Some(clip), None) };
-    if let Some(i) = tr.transitions.iter().position(is_fade) {
+    let is_fade_in = |x: &Transition| x.effect.def().is_some_and(|d| d.kind == EffectKind::AudioTransition) && x.to == Some(clip) && x.from.is_none();
+    if let Some(i) = tr.transitions.iter().position(is_fade_in) {
         let x = &mut tr.transitions[i];
         x.start = start;
         x.duration = dur;
-        x.from = from;
-        x.to = to;
-        x.align = align;
+        x.from = None;
+        x.to = Some(clip);
+        x.align = TransitionAlign::StartAtCut;
         x.reverse = false;
         x.effect = def.instance();
     } else {
         let id = TransitionId(ctx.alloc());
-        tr.transitions.push(Transition { id, effect: def.instance(), start, duration: dur, from, to, align, reverse: false });
+        tr.transitions.push(Transition {
+            id,
+            effect: def.instance(),
+            start,
+            duration: dur,
+            from: None,
+            to: Some(clip),
+            align: TransitionAlign::StartAtCut,
+            reverse: false,
+        });
         tr.sort();
     }
 }
@@ -302,8 +310,9 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let remove_empty_space = bool_p(p, "removeEmptySpace").unwrap_or(true);
     let crossfade = bool_p(p, "crossfade").unwrap_or(false);
-    // the fade is a length of time, not a whole number of frames: 20 ms is under a frame at 24 fps
-    let fade = Tick((CROSSFADE_MS / 1000.0 * TICKS_PER_SECOND as f64).round() as i64);
+    let crossfade_ms = f64_p(p, "crossfadeMs").unwrap_or(DEFAULT_CROSSFADE_MS).clamp(MIN_CROSSFADE_MS, MAX_CROSSFADE_MS);
+    // the fade is a length of time, not a whole number of frames
+    let fade = Tick((crossfade_ms / 1000.0 * TICKS_PER_SECOND as f64).round() as i64);
     let tracks = plan.tracks.clone();
     let audio_tracks: Vec<TrackId> =
         plan.tracks.iter().copied().filter(|t| s.active_sequence().and_then(|q| q.track(*t)).is_some_and(|tr| tr.kind == TrackKind::Audio)).collect();
@@ -319,18 +328,14 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 edit::lift(q, &tracks, *r, ctx);
             }
-            // With the range gone, the piece ending at the cut fades out and the piece starting
-            // there (rippled) or at the range's end (gap left) fades in: a linear crossfade.
+            // The piece that opens the gap's far side gets a linear fade-in: it starts at the cut
+            // once rippled, or at the range's end when the gap is left.
             if crossfade && fade > Tick::ZERO {
                 let at = if remove_empty_space { r.start } else { r.end() };
                 for &t in &audio_tracks {
-                    let left = q.track(t).and_then(|tr| tr.items.iter().find(|i| i.end() == r.start).map(|i| i.id));
-                    if let Some(id) = left {
-                        set_audio_fade(q, t, id, false, fade, ctx);
-                    }
                     let right = q.track(t).and_then(|tr| tr.items.iter().find(|i| i.start == at).map(|i| i.id));
                     if let Some(id) = right {
-                        set_audio_fade(q, t, id, true, fade, ctx);
+                        set_fade_in(q, t, id, fade, ctx);
                     }
                 }
             }
@@ -354,7 +359,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Remove Silence…",
             menu: &["Clip"],
             shortcut: Some("Cmd+Alt+S"),
-            params: r#"{"clips":[id]?,"thresholdDb":f=-40,"preRollMs":f=150,"postRollMs":f=250,"holdMs":f=400,"removeEmptySpace":bool=true,"crossfade":bool=false}"#,
+            params: r#"{"clips":[id]?,"thresholdDb":f=-40,"preRollMs":f=150,"postRollMs":f=250,"holdMs":f=400,"removeEmptySpace":bool=true,"crossfade":bool=false,"crossfadeMs":f=50}"#,
             enabled: has_audio_selection,
             run: remove,
             journal: true,

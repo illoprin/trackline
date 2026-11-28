@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
+use crate::remove_silence::{MAX_CROSSFADE_MS, MIN_CROSSFADE_MS};
 use filmcraft_project::ClipId;
+use filmcraft_time::TICKS_PER_SECOND;
 use serde_json::json;
 
 use super::*;
@@ -158,10 +160,10 @@ fn remove_empty_space_ripples_the_remaining_pieces_together() {
     assert_eq!(items[2].1, rate.tick_of(12).0, "the last tone is half a second");
 }
 
-/// With `crossfade` on, every cut gets a linear fade: the piece before it fades out and the piece
-/// after fades in, both Constant Gain.
+/// With `crossfade` on, every piece the removal leaves opens with a linear fade-in, and only the
+/// start edge gets one (no fade-out).
 #[test]
-fn crossfade_adds_linear_fades_at_the_cuts() {
+fn crossfade_adds_linear_fades_at_the_starts() {
     let (mut s, c) = session_with_signal();
     let rate = s.sequence_rate();
     let mut p = raw();
@@ -171,12 +173,34 @@ fn crossfade_adds_linear_fades_at_the_cuts() {
     s.execute("clip.removeSilence", p).unwrap();
     let q = s.active_sequence().unwrap();
     let trs = &q.audio_tracks[0].transitions;
-    assert_eq!(trs.len(), 4, "{trs:?}");
+    assert_eq!(trs.len(), 2, "{trs:?}");
     assert!(trs.iter().all(|t| t.effect.effect == "constant_gain"), "linear fades");
-    assert!(trs.iter().all(|t| t.from.is_none() || t.to.is_none()), "one-sided fades");
-    let cut = rate.tick_of(24);
-    assert!(trs.iter().any(|t| t.to.is_none() && t.end() == cut), "a fade out ends on the cut");
-    assert!(trs.iter().any(|t| t.from.is_none() && t.start == cut), "a fade in starts on it");
+    assert!(trs.iter().all(|t| t.from.is_none() && t.to.is_some()), "fade-ins only, never a fade-out");
+    for cut in [rate.tick_of(24), rate.tick_of(48)] {
+        assert!(trs.iter().any(|t| t.start == cut), "a fade-in starts on the cut at {cut:?}");
+    }
+}
+
+/// The fade length follows `crossfadeMs`, clamped to the offered 20–300 ms.
+#[test]
+fn crossfade_length_follows_the_parameter_and_is_clamped() {
+    fn fade_in_ms(ms: f64) -> f64 {
+        let (mut s, c) = session_with_signal();
+        let mut p = raw();
+        p["clips"] = json!([c.0]);
+        p["removeEmptySpace"] = json!(true);
+        p["crossfade"] = json!(true);
+        p["crossfadeMs"] = json!(ms);
+        s.execute("clip.removeSilence", p).unwrap();
+        let q = s.active_sequence().unwrap();
+        let ticks = q.audio_tracks[0].transitions.iter().map(|t| t.duration.0).max().unwrap_or(0);
+        ticks as f64 / TICKS_PER_SECOND as f64 * 1000.0
+    }
+    let short = fade_in_ms(MIN_CROSSFADE_MS);
+    let long = fade_in_ms(MAX_CROSSFADE_MS);
+    assert!(long > short, "a longer crossfade is a longer fade");
+    assert_eq!(fade_in_ms(1.0), short, "below the minimum clamps up");
+    assert_eq!(fade_in_ms(10_000.0), long, "above the maximum clamps down");
 }
 
 #[test]
