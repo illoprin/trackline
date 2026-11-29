@@ -34,14 +34,6 @@ it is a from-scratch Rust engine — its own H.264, HEVC, ProRes and AAC codecs,
 blends in linear light, integer tick time so edits never drift, and an engine where every action is a
 command an AI agent can drive as precisely as you can.
 
-<!-- TODO (media to add when Trackline screenshots exist): this README should ship with fresh
-     Trackline-branded screenshots — the Spectrum Analyzer on the master bus; Effect Controls with
-     selected keyframes and copied effects; the Audio Track Mixer with saved track presets; the
-     timeline with audio fades and rounded clip plates; and the About dialog with the Trackline
-     logo. Until then the previews below are the upstream FilmCraft documentation screenshots (the
-     same engine), kept so the page has real visuals; they carry the upstream brand and
-     public-domain footage credited in ATTRIBUTION.md. -->
-
 > [!NOTE]
 > The previews below come from the upstream FilmCraft documentation (it is the same engine).
 > Trackline-branded screenshots are pending; each image is credited in [ATTRIBUTION.md](ATTRIBUTION.md).
@@ -59,7 +51,7 @@ A live spectrum analyzer draws the frequency response of everything arriving at 
 low-mids, find a resonant ring, or set a de-esser by eye while the sequence plays.
 
 <p align="center">
-  <img src="docs/images/filmcraft-effects.png" alt="Effect Controls and the Effects browser; a Trackline spectrum analyzer traces the master bus frequency response" width="100%">
+  <img src="docs/images/trackline-spectrum.png" alt="Effect Controls and the Effects browser; a Trackline spectrum analyzer traces the master bus frequency response" width="100%">
 </p>
 
 <p align="center"><sub><b>See the mix, not just the meters.</b> The spectrum analyzer follows the master bus through its effects.</sub></p>
@@ -73,7 +65,7 @@ low-mids, find a resonant ring, or set a de-esser by eye while the sequence play
 - Plus a reworked colour picker with a **hex text field** you can copy and paste.
 
 <p align="center">
-  <img src="docs/images/filmcraft-timeline.png" alt="Timeline close-up: clips with rounded plates, an audio fade ramp drawn on a clip, coloured markers and loudness meters" width="100%">
+  <img src="docs/images/trackline-timeline.png" alt="Timeline close-up: clips with rounded plates, an audio fade ramp drawn on a clip, coloured markers and loudness meters" width="100%">
 </p>
 
 <p align="center"><sub><b>Rounded clip plates and Reaper/Vegas-style audio fades.</b> Drag the triangles at a clip's edges for a smooth audio ramp — drawn right on the waveform.</sub></p>
@@ -92,10 +84,10 @@ low-mids, find a resonant ring, or set a de-esser by eye while the sequence play
   a big value change no longer stops at the window edge.
 
 <p align="center">
-  <img src="docs/images/filmcraft-keyframes.png" alt="Effect Controls with value and velocity graphs for an eased keyframe, several keyframes selected, and a copy/paste menu on the keyframe lane" width="100%">
+  <img src="docs/images/trackline-effects.png" alt="Effect Controls with value and velocity graphs for an eased keyframe and copy/paste possablity in context menu" width="100%">
 </p>
 
-<p align="center"><sub><b>Keyframes as objects.</b> Select many, change interpolation in bulk, copy them to another clip, and reorder effects by drag.</sub></p>
+<p align="center"><sub><b>Effects as objects.</b> Select many, copy them to another clip, and reorder effects by drag.</sub></p>
 
 ### Audio Track Mixer: presets and track-to-track effects
 
@@ -103,6 +95,14 @@ low-mids, find a resonant ring, or set a de-esser by eye while the sequence play
 - **Copy effects from one track and paste them onto another** — across tracks and sequences — through
   the shared clipboard, with as many slots filled as fit.
 - **Delete all effects on a track** in one click.
+
+
+<p align="center">
+  <img src="docs/images/trackline-audio-track-presets.png" alt="Apply preset to audio track, new functionality on Audio Track Mixer panel" width="100%">
+</p>
+
+<p align="center"><sub><b>Audio track mixer.</b> Save track effects as preset.</sub></p>
+
 
 ### Timeline quality of life
 
