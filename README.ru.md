@@ -52,7 +52,7 @@ Trackline сохраняет движок FilmCraft и добавляет инс
 звон или настраивать де-эссер на слух и по картинке во время воспроизведения.
 
 <p align="center">
-  <img src="docs/images/trackline-timeline.png" alt="Effect Controls и браузер эффектов; анализатор спектра Trackline рисует АЧХ мастер-шины" width="100%">
+  <img src="docs/images/trackline-spectrum.png" alt="Анализатор спектра Trackline рисует АЧХ мастер-шины" width="100%">
 </p>
 
 <p align="center"><sub><b>Видно не только уровень, но и сам микс.</b> Спектроанализатор следует за мастер-шиной через её эффекты.</sub></p>
