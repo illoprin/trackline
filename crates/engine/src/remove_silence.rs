@@ -1,12 +1,11 @@
 //! Clip ▸ Remove Silence: cut the stretches of a clip's audio that fall below a threshold and,
-//! where the picture is linked to (or selected with) the sound, the matching picture.
+//! where a picture is selected with the sound, the matching picture.
 //!
 //! `clip.removeSilence {clips?, thresholdDb=-40, preRollMs=150, postRollMs=250, holdMs=400,
-//! removeEmptySpace=true, crossfade=false, crossfadeMs=50}` analyses every selected audio clip
-//! (plus the clips linked to them). Each sequence frame's peak level (clip gain and clip effects
-//! included, through [`filmcraft_render::audio::clip_signal`]) is compared with `thresholdDb`
-//! (dBFS). Runs of frames below the threshold are the silence, shaped by three margins so speech
-//! keeps its edges:
+//! removeEmptySpace=true, crossfade=false, crossfadeMs=50}` analyses the one selected audio clip.
+//! Each sequence frame's peak level (clip gain and clip effects included, through
+//! [`filmcraft_render::audio::clip_signal`]) is compared with `thresholdDb` (dBFS). Runs of frames
+//! below the threshold are the silence, shaped by three margins so speech keeps its edges:
 //!
 //! - **Pre-roll** (`preRollMs`): silence kept before the speech that follows a gap, so the quiet
 //!   plosives and the breath that open a phrase are not clipped;
@@ -25,9 +24,10 @@
 //! fade-in at its start, so it opens from silence instead of clicking. `crossfadeMs` (20–300 ms)
 //! sets the fade length.
 //!
-//! The picture goes with the sound: a linked video clip's track is affected too, and a selected
-//! video clip is affected even when it is not linked. With no video selected and no linked picture,
-//! only the audio tracks change.
+//! Only the **selected** clips are touched: the audio clip that drives the detection and every
+//! picture the editor selected with it (selecting through the Timeline brings a link group along).
+//! No other track is rippled, not even a sync-locked one, so the tracks above and below stay where
+//! they are. The run needs exactly one audio clip in the selection.
 //!
 //! `clip.silenceRanges` is the read-only twin the dialog draws its overlay from: the same detection
 //! without changing anything, reporting both the ranges that would be **removed** and the speech
@@ -75,43 +75,40 @@ pub struct Plan {
     /// The speech that stays, merged and in time order.
     pub kept: Vec<TimeRange>,
     pub tracks: Vec<TrackId>,
-    /// How many selected (or linked) audio clips were analysed.
+    /// How many selected audio clips were analysed: 0 or 1 when the selection can drive a run.
     pub audio: usize,
 }
 
-/// The clips a run touches: the selection plus, for each selected clip, its linked partners. The
-/// audio clips among them are the ones analysed; every affected track is returned too, so the
-/// picture over a silent stretch goes with the sound.
+/// The clips a run touches: exactly the selected clips, never the tracks above or below them. The
+/// audio clips among them are the ones analysed; every selected clip's track is returned too, so
+/// the picture the editor selected over a silent stretch goes with the sound. A linked partner is
+/// cut only when the selection already holds it (selecting through the Timeline brings a link group
+/// along), so a picture left out of the selection stays put.
 fn targets(s: &Session, p: &Value) -> (Vec<ClipId>, Vec<TrackId>) {
     let Some(q) = s.active_sequence() else { return (Vec::new(), Vec::new()) };
-    let selected = clips_p(s, p);
-    let mut affected = selected.clone();
-    for c in &selected {
-        if let Some((_, it)) = q.find_item(*c)
-            && let Some(l) = it.link
-        {
-            for tr in q.all_tracks() {
-                for x in &tr.items {
-                    if x.link == Some(l) && !affected.contains(&x.id) {
-                        affected.push(x.id);
-                    }
-                }
-            }
-        }
-    }
     let mut audio = Vec::new();
     let mut tracks = Vec::new();
-    for c in &affected {
-        let Some((tid, _)) = q.find_item(*c) else { continue };
+    for c in clips_p(s, p) {
+        let Some((tid, _)) = q.find_item(c) else { continue };
         let Some(tr) = q.track(tid) else { continue };
         if !tracks.contains(&tid) {
             tracks.push(tid);
         }
         if tr.kind == TrackKind::Audio {
-            audio.push(*c);
+            audio.push(c);
         }
     }
     (audio, tracks)
+}
+
+/// What a run needs to start: exactly one audio clip to analyse, plus any picture to cut with it.
+/// `None` when the selection is right, otherwise the message the dialog and the command show.
+fn selection_error(audio: usize) -> Option<&'static str> {
+    match audio {
+        0 => Some("select an audio clip to analyse, plus any picture to cut with it"),
+        1 => None,
+        _ => Some("select a single audio clip, plus any picture to cut with it"),
+    }
 }
 
 /// Frames one block of audio is read in: bounds the memory a long clip's analysis allocates.
@@ -239,7 +236,7 @@ pub fn plan(s: &Session, p: &Value) -> Plan {
 fn has_audio_selection(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     let (audio, _) = targets(s, &json!({}));
-    if audio.is_empty() { Err("select an audio clip (or a picture linked to one) in the timeline".into()) } else { Ok(()) }
+    if audio.is_empty() { Err(selection_error(0).unwrap_or("select an audio clip").into()) } else { Ok(()) }
 }
 
 fn range_json(r: TimeRange) -> Value {
@@ -249,6 +246,9 @@ fn range_json(r: TimeRange) -> Value {
 /// `clip.silenceRanges`: what [`remove`] would remove and keep, for the dialog's overlay.
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let plan = plan(s, p);
+    if let Some(e) = selection_error(plan.audio) {
+        return Err(bad("clip.silenceRanges", e));
+    }
     let total = plan.ranges.iter().fold(Tick::ZERO, |sum, r| sum + r.duration);
     let kept_total = plan.kept.iter().fold(Tick::ZERO, |sum, r| sum + r.duration);
     Ok(json!({
@@ -299,11 +299,25 @@ fn set_fade_in(q: &mut Sequence, track: TrackId, clip: ClipId, duration: Tick, c
     }
 }
 
+/// Remove `range` on exactly `tracks` and close the gap. Unlike [`edit::extract`], no sync-locked
+/// track is rippled and no caption track moves: Remove Silence changes only the clips the editor
+/// selected, never the tracks above or below them.
+fn extract_targeted(q: &mut Sequence, tracks: &[TrackId], range: TimeRange, ctx: &mut edit::EditCtx) {
+    let mut links = std::collections::HashMap::new();
+    for tr in q.all_tracks_mut() {
+        if tr.locked || !tracks.contains(&tr.id) {
+            continue;
+        }
+        edit::clear_track_range(tr, range, ctx, &mut links);
+        edit::shift_track_from(tr, range.end(), -range.duration);
+    }
+}
+
 /// `clip.removeSilence`: remove the silent ranges in one undo step.
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let plan = plan(s, p);
-    if plan.audio == 0 {
-        return Err(bad("clip.removeSilence", "select an audio clip (or a picture linked to one) in the timeline"));
+    if let Some(e) = selection_error(plan.audio) {
+        return Err(bad("clip.removeSilence", e));
     }
     if plan.ranges.is_empty() {
         return Ok(json!({"removed": 0, "ticks": 0, "seconds": 0.0}));
@@ -324,7 +338,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             if remove_empty_space {
-                edit::extract(q, &tracks, *r, ctx);
+                extract_targeted(q, &tracks, *r, ctx);
             } else {
                 edit::lift(q, &tracks, *r, ctx);
             }

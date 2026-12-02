@@ -1,5 +1,5 @@
 //! Clip ▸ Remove Silence: silence detection over a clip's own signal, the pre-roll / post-roll /
-//! hold shaping of the ranges, the kept-speech preview, the linked-picture behaviour, the
+//! hold shaping of the ranges, the kept-speech preview, the selected-only scope, the
 //! `removeEmptySpace` choice and the crossfade.
 
 use std::sync::Arc;
@@ -204,9 +204,10 @@ fn crossfade_length_follows_the_parameter_and_is_clamped() {
 }
 
 #[test]
-fn a_linked_picture_goes_with_its_sound() {
-    // The demo project's first V1/A1 clips are a linked pair; a threshold of 0 dB marks the whole
-    // clip silent, so both the sound and the picture over it must go.
+fn a_selected_picture_goes_with_its_sound() {
+    // The demo project's first V1/A1 clips are a linked pair; selecting the sound through the
+    // Timeline brings the picture along. A threshold of 0 dB marks the whole clip silent, so both
+    // the sound and the picture over it must go.
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
     let q = s.active_sequence().unwrap();
@@ -218,7 +219,7 @@ fn a_linked_picture_goes_with_its_sound() {
         s.execute("clip.removeSilence", json!({"thresholdDb": 0.0, "preRollMs": 0.0, "postRollMs": 0.0, "holdMs": 0.0, "removeEmptySpace": false})).unwrap();
     assert!(v["removed"].as_u64().unwrap() >= 1);
     let q = s.active_sequence().unwrap();
-    assert_eq!(q.video_tracks[0].items.len(), v_before - 1, "the linked picture is removed too");
+    assert_eq!(q.video_tracks[0].items.len(), v_before - 1, "the selected picture is removed too");
     assert_eq!(q.audio_tracks[0].items.len(), a_before - 1);
 }
 
@@ -232,5 +233,55 @@ fn an_unlinked_audio_clip_leaves_the_picture_alone() {
     s.execute("clip.link", json!({})).unwrap();
     let v_before = s.active_sequence().unwrap().video_tracks[0].items.len();
     s.execute("clip.removeSilence", json!({"clips": [a0.0], "thresholdDb": 0.0, "removeEmptySpace": false})).unwrap();
-    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), v_before, "no picture was selected or linked");
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), v_before, "no picture was selected");
+}
+
+/// A linked picture the editor left out of the selection is not touched: only the selected clips
+/// are cut, never a partner that happens to share a link group.
+#[test]
+fn an_unselected_linked_picture_stays() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let a0 = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [a0.0], "linked": false})).unwrap();
+    let v_before = s.active_sequence().unwrap().video_tracks[0].items.len();
+    s.execute("clip.removeSilence", json!({"clips": [a0.0], "thresholdDb": 0.0, "removeEmptySpace": false})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), v_before, "only the selected clip goes");
+}
+
+/// Remove Empty Space ripples only the selected clip's track: a sync-locked track above or below
+/// keeps every clip where it is.
+#[test]
+fn only_the_selected_track_ripples() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "rs", "fps": FPS, "audio": 2, "video": 1})).unwrap();
+    let bytes: Arc<[u8]> = crate::previews::write_wav_f32(&tone_then_silence(), SR).into();
+    let item = crate::commands::import_bytes(&mut s, "/tone.wav", bytes, None).unwrap();
+    let r = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    let a1 = ClipId(r["clips"][0].as_u64().unwrap());
+    s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A2", "seconds": 0.0})).unwrap();
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    let a2_before: Vec<(i64, i64)> = s.active_sequence().unwrap().audio_tracks[1].items.iter().map(|i| (i.start.0, i.duration.0)).collect();
+    s.execute(
+        "clip.removeSilence",
+        json!({"clips": [a1.0], "thresholdDb": -40.0, "preRollMs": 0.0, "postRollMs": 0.0, "holdMs": 0.0, "removeEmptySpace": true}),
+    )
+    .unwrap();
+    let q = s.active_sequence().unwrap();
+    assert!(q.audio_tracks[0].items.len() > 1, "the selected track rippled");
+    let a2_after: Vec<(i64, i64)> = q.audio_tracks[1].items.iter().map(|i| (i.start.0, i.duration.0)).collect();
+    assert_eq!(a2_after, a2_before, "the sync-locked track above is untouched");
+}
+
+/// The run needs exactly one audio clip: two selected audio clips cannot share one detection.
+#[test]
+fn two_selected_audio_clips_are_refused() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "rs", "fps": FPS, "audio": 2, "video": 1})).unwrap();
+    let bytes: Arc<[u8]> = crate::previews::write_wav_f32(&tone_then_silence(), SR).into();
+    let item = crate::commands::import_bytes(&mut s, "/tone.wav", bytes, None).unwrap();
+    let a1 = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap()["clips"][0].as_u64().unwrap();
+    let a2 = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A2", "seconds": 0.0})).unwrap()["clips"][0].as_u64().unwrap();
+    let e = s.execute("clip.removeSilence", json!({"clips": [a1, a2], "thresholdDb": -40.0})).unwrap_err().to_string();
+    assert!(e.contains("single audio clip"), "{e}");
 }
