@@ -56,6 +56,20 @@ low-mids, find a resonant ring, or set a de-esser by eye while the sequence play
 
 <p align="center"><sub><b>See the mix, not just the meters.</b> The spectrum analyzer follows the master bus through its effects.</sub></p>
 
+### Remove Silence
+
+Select clip and press `Ctrl`+`Alt`+`S` to open script modal. Feature uses waveform to detect quiet areas and allows you to fine-tune what will be cut out. Applies only to selected audio (or video+audio).
+
+
+<p align="center">
+  <img src="docs/images/trackline-remove-silence.png" alt="Remove Silence modal and highlighted target clip" width="100%">
+</p>
+
+<p align="center"><sub><b>Remove Silence.</b> The script visually shows which areas will be removed with red </sub></p>
+
+
+
+
 ### New effects, video and audio
 
 - **Camera Shake** (video): procedural handheld shake with amount, frequency and rotation.
