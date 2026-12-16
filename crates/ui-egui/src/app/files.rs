@@ -1,4 +1,4 @@
-use super::{EXPORT_SAVE_DIALOGS, FileDialog, FilmcraftApp, Value, json, panels};
+use super::{EXPORT_SAVE_DIALOGS, FileDialog, FilmcraftApp, PanelKind, Value, json, panels};
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- files
@@ -8,16 +8,13 @@ impl FilmcraftApp {
         panels::project::view_of(self, panels::project::shown_inst(self)).bin
     }
 
-    /// Destination of media pasted (Ctrl+V) with the Project panel focused: the folder selected
-    /// there when one is, so a paste lands in the selected bin, else the bin the shown view
-    /// displays. A selected bin that no longer exists falls back to the shown one.
-    pub fn paste_bin(&self) -> filmcraft_project::BinId {
-        self.ui
-            .project_panel
-            .selected_bin
-            .map(filmcraft_project::BinId)
-            .filter(|b| self.session.project.root.find_bin(*b).is_some())
-            .unwrap_or_else(|| self.import_bin())
+    /// Destination of an import the user starts while the Project panel is focused — Ctrl+V paste
+    /// and File ▸ Import (Ctrl+I): the folder selected there when one is, so the media lands in the
+    /// selected bin, else the bin the shown view displays. A selected bin that no longer exists
+    /// falls back to the shown one. With any other panel focused, it is the shown bin.
+    pub fn import_destination(&self) -> filmcraft_project::BinId {
+        let selected = self.ui.project_panel.selected_bin.map(filmcraft_project::BinId).filter(|b| self.session.project.root.find_bin(*b).is_some());
+        if self.ui.focused == PanelKind::Project { selected.unwrap_or_else(|| self.import_bin()) } else { self.import_bin() }
     }
 
     pub fn file_dialog(&mut self, id: &str, params: &Value) -> Result<Value, String> {
@@ -35,7 +32,7 @@ impl FilmcraftApp {
                     if paths.is_empty() {
                         return Ok(Value::Null);
                     }
-                    let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
+                    let bin = bin.unwrap_or_else(|| json!(app.import_destination().0));
                     let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
                     if let Ok(v) = &r {
                         if let Some(errs) = v.get("errors").and_then(Value::as_array)
