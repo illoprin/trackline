@@ -578,6 +578,20 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 ch("mode", "Blending Mode", &["Add", "Screen"], 0),
             ],
         ),
+        video(
+            "deep_glow",
+            "Deep Glow",
+            LIGHTS,
+            vec![
+                fs("radius", "Radius", 1.0, (0.0, 4.0), (0.0, 4.0), "", 2),
+                fs("exposure", "Exposure", 1.0, (0.0, 5.0), (0.0, 5.0), "", 2),
+                fs("threshold", "Threshold", 0.0, (0.0, 2.0), (0.0, 2.0), "", 2),
+                fs("soft_knee", "Soft Knee", 0.5, (0.0, 1.0), (0.0, 1.0), "", 2),
+                fs("falloff", "Falloff", 1.0, (0.1, 3.0), (0.1, 3.0), "", 2),
+                col("tint", "Tint", [1.0, 1.0, 1.0, 1.0]),
+                fs("iterations", "Iterations", 6.0, (3.0, 7.0), (3.0, 7.0), "", 0),
+            ],
+        ),
         // ---- Perspective ----
         video(
             "long_shadow",
@@ -1188,7 +1202,8 @@ mod tests {
     use crate::effect::find_effect_by_name;
     use crate::{effect_defs, find_effect};
 
-    /// Premiere 26's Video Effects bin: every effect, in its folder (names are functional facts).
+    /// Premiere 26's Video Effects bin, plus our Deep Glow: every effect, in its folder (names
+    /// are functional facts).
     const CATALOGUE: &[(&str, &[&str])] = &[
         ("Adjust", &["Extract", "Levels", "Lighting Effects", "ProcAmp"]),
         (
@@ -1226,7 +1241,8 @@ mod tests {
             ],
         ),
         ("Keying", &["Alpha Adjust", "Color Key", "Logo Cutout", "Luma Key", "Track Matte Key", "Ultra Key"]),
-        ("Lights & Glows", &["Echo Glow", "Edge Glow", "Glint", "Lens Flare", "Light Leaks", "RGB Split", "Volumetric Rays", "Wonder Glow"]),
+        // Deep Glow is our own cascaded-HDR-bloom addition to the Premiere set.
+        ("Lights & Glows", &["Deep Glow", "Echo Glow", "Edge Glow", "Glint", "Lens Flare", "Light Leaks", "RGB Split", "Volumetric Rays", "Wonder Glow"]),
         ("Noise & Grain", &["Noise"]),
         ("Perspective", &["Basic 3D", "Drop Shadow", "Long Shadow"]),
         ("Stylize", &["Brush Strokes", "Color Emboss", "Find Edges", "Mosaic", "Posterize", "Roughen Edges", "Strobe Light"]),
@@ -1283,7 +1299,7 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 93);
+        assert_eq!(n, 94);
         assert_eq!(CATALOGUE.len(), 16);
         // nothing else sits in the current folders
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
