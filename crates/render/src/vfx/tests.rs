@@ -100,6 +100,7 @@ const NEW_IDS: &[&str] = &[
     "rgb_split",
     "volumetric_rays",
     "wonder_glow",
+    "deep_glow",
     "long_shadow",
     "brush_strokes",
     "color_emboss",
@@ -260,6 +261,7 @@ fn neutral_parameters_are_identity() {
         ("video_limiter", vec![("compression", ParamValue::Choice(0))]),
         ("cineon_converter", vec![("conversion", ParamValue::Choice(2)), ("black10", ParamValue::Float(95.0)), ("white10", ParamValue::Float(685.0))]),
         ("light_leaks", vec![("intensity", ParamValue::Float(0.0))]),
+        ("deep_glow", vec![("exposure", ParamValue::Float(0.0))]),
         ("lens_flare", vec![("brightness", ParamValue::Float(0.0))]),
         ("simple_text", vec![("text", ParamValue::Text(String::new()))]),
     ];
@@ -614,6 +616,64 @@ fn lights_add_light_around_highlights() {
     setf(&mut e, "amount", 2.0);
     let o = run("rgb_split", &e, &s, &cx());
     assert!(close(o.get(6, 0)[0], 1.0, 1e-4) && close(o.get(2, 0)[2], 1.0, 1e-4) && close(o.get(4, 0)[1], 1.0, 1e-4));
+}
+
+#[test]
+fn deep_glow_halo_alpha_and_tint() {
+    // A white square on a transparent layer: the halo must spread past the original alpha mask.
+    let mut img = Image::new(64, 64);
+    for y in 28..36 {
+        for x in 28..36 {
+            img.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+        }
+    }
+    let mut e = inst("deep_glow");
+    setf(&mut e, "radius", 2.0);
+    setf(&mut e, "exposure", 2.0);
+    let o = run("deep_glow", &e, &img, &cx());
+    let (near, far) = (o.get(27, 32)[3], o.get(2, 2)[3]);
+    assert!(near > 0.02, "no halo past the mask: {near}");
+    assert!(near > far * 3.0, "halo not centred on the object: near {near}, far {far}");
+    // Tint colours the light where the layer is transparent.
+    let mut t = inst("deep_glow");
+    setf(&mut t, "radius", 2.0);
+    setf(&mut t, "exposure", 3.0);
+    set(&mut t, "tint", ParamValue::Color([1.0, 0.0, 0.0, 1.0]));
+    let p = run("deep_glow", &t, &img, &cx()).get(27, 32);
+    assert!(p[0] > p[1] && p[0] > p[2], "tint not applied: {p:?}");
+}
+
+#[test]
+fn deep_glow_threshold_gates_the_glow() {
+    // A dim, uniform field: Threshold above its luma stops the glow; 0 glows it.
+    let img = solid(32, 32, [0.2, 0.2, 0.2]);
+    let mut low = inst("deep_glow");
+    setf(&mut low, "exposure", 2.0);
+    let mut high = low.clone();
+    setf(&mut high, "threshold", 1.5);
+    let a = run("deep_glow", &low, &img, &cx());
+    let b = run("deep_glow", &high, &img, &cx());
+    assert!(a.get(16, 16)[0] > b.get(16, 16)[0], "threshold did not gate: {:?} vs {:?}", a.get(16, 16), b.get(16, 16));
+}
+
+#[test]
+fn deep_glow_radius_widens_the_halo() {
+    // A small bright block on transparency: a larger Radius carries the light further.
+    let mut img = Image::new(64, 64);
+    for y in 30..34 {
+        for x in 30..34 {
+            img.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[4.0, 4.0, 4.0, 1.0]);
+        }
+    }
+    let mut narrow = inst("deep_glow");
+    setf(&mut narrow, "threshold", 1.0);
+    setf(&mut narrow, "exposure", 3.0);
+    setf(&mut narrow, "radius", 0.0);
+    let mut wide = narrow.clone();
+    setf(&mut wide, "radius", 3.5);
+    let a = run("deep_glow", &narrow, &img, &cx());
+    let b = run("deep_glow", &wide, &img, &cx());
+    assert!(b.get(24, 32)[3] > a.get(24, 32)[3], "radius did not widen: {:?} vs {:?}", a.get(24, 32), b.get(24, 32));
 }
 
 #[test]
