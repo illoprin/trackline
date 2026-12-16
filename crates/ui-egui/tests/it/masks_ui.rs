@@ -53,6 +53,9 @@ impl Driver {
             self.harness.step();
         }
     }
+    fn app(&mut self) -> &mut FilmcraftApp {
+        self.harness.state_mut()
+    }
     fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let t0 = std::time::Instant::now();
         while !done(self) {
@@ -645,4 +648,78 @@ fn transform_box_scales_rotates_and_closes_on_a_click_away() {
     assert!(!d.has("program.mask.transform.box"), "the click away closed the box");
     assert!(d.masks().iter().all(|m| m["selected"] != true), "and let go of the mask");
     assert_eq!(d.masks().len(), 1, "the mask is still there");
+}
+
+/// A local helper: the selected clip of the demo, with Gaussian Blur and Invert, the intrinsic
+/// effects folded so both added effects are on screen.
+fn two_effects(d: &mut Driver) -> u64 {
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("effects.apply", json!({"effect": "gaussian_blur"}));
+    d.exec("effects.apply", json!({"effect": "invert"}));
+    d.frames(3);
+    for fx in ["motion", "opacity", "time_remap"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
+        d.frames(2);
+    }
+    id
+}
+
+/// Right-clicking a mask row copies it to the one clipboard; "Paste Mask" on another effect's
+/// header appends the mask there, selected, leaving the source in place.
+#[test]
+fn copy_and_paste_a_mask_between_effects_from_the_context_menus() {
+    let mut d = Driver::demo();
+    let id = two_effects(&mut d);
+    d.exec("masks.add", json!({"clip": id, "effect": "gaussian_blur", "shape": "ellipse"}));
+    d.frames(3);
+    d.rect("effectControls.gaussian_blur.mask0");
+    d.rect("effectControls.effect.invert");
+
+    // Copy Mask from the mask row's context menu
+    d.ok("ui.click", json!({"id": "effectControls.gaussian_blur.mask0", "button": "right"}));
+    d.frames(2);
+    d.rect("effectControls.gaussian_blur.mask0.copy");
+    d.ok("ui.click", json!({"id": "effectControls.gaussian_blur.mask0.copy"}));
+    d.frames(2);
+    assert!(d.app().session.state.mask_clipboard.is_some(), "Copy Mask filled the clipboard");
+
+    // Paste Mask on Opacity from its header's context menu (the intrinsic header is on screen)
+    d.ok("ui.click", json!({"id": "effectControls.effect.opacity", "button": "right"}));
+    d.frames(2);
+    d.rect("effectControls.effect.opacity.pasteMask");
+    d.ok("ui.click", json!({"id": "effectControls.effect.opacity.pasteMask"}));
+    d.frames(3);
+    let m = d.masks();
+    let pasted = m.iter().find(|x| x["effectId"] == "opacity").unwrap_or_else(|| panic!("no mask on Opacity: {m:?}"));
+    assert_eq!(pasted["selected"], true, "the pasted mask is selected");
+    assert_eq!(pasted["name"], "Mask (1)");
+    assert!(m.iter().any(|x| x["effectId"] == "gaussian_blur"), "the source mask stays: {m:?}");
+}
+
+/// A mask row dragged onto another effect's header moves there (`masks.move`), one undo step, and
+/// the source effect loses it.
+#[test]
+fn dragging_a_mask_row_onto_another_effect_moves_it() {
+    let mut d = Driver::demo();
+    let id = two_effects(&mut d);
+    d.exec("masks.add", json!({"clip": id, "effect": "gaussian_blur", "shape": "ellipse"}));
+    d.frames(3);
+    let undo = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let (mx, my) = d.center("effectControls.gaussian_blur.mask0");
+    let (ex, ey) = d.center("effectControls.effect.invert");
+    d.ok("ui.drag", json!({"from": {"x": mx, "y": my}, "to": {"x": ex, "y": ey}, "steps": 8}));
+    d.frames(3);
+    let m = d.masks();
+    assert!(m.iter().all(|x| x["effectId"] != "gaussian_blur"), "the source effect lost the mask: {m:?}");
+    let moved = m.iter().find(|x| x["effectId"] == "invert").unwrap_or_else(|| panic!("no mask on Invert: {m:?}"));
+    assert_eq!(moved["selected"], true, "the moved mask is selected");
+    assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().unwrap().len(), undo + 1, "one undo step for the move");
+    d.exec("edit.undo", json!({}));
+    assert!(d.masks().iter().any(|x| x["effectId"] == "gaussian_blur"), "undo moves it back: {:?}", d.masks());
+    assert!(d.masks().iter().all(|x| x["effectId"] != "invert"), "and off Invert");
 }
