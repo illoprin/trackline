@@ -537,12 +537,15 @@ with different vertex counts hold). Feather, Opacity and Expansion are ordinary 
   follow the clip's transform. Adjustment-layer masks are in sequence pixels.
 - **GPU.** `filmcraft-gpu::GpuMask` evaluates the same coverage and mix in WGSL (compute), tested
   to agree with the CPU within 3·10⁻⁶. Layers with masks are CPU-rendered images in frame plans.
-- **Editing.** `masks.*` commands (add / remove / set / moveVertex / translate / addVertex /
-  removeVertex / toggleVertexSmooth / roundCorners / select / list; `masks.add` takes a
-  `cornerRadius` for a rounded rectangle); keyframe commands take `"mask": n`. The
-  Program monitor overlay drags vertices, Bézier handles, the whole mask and the feather /
-  expansion handles; a marquee from outside the shape or Shift-click selects several vertices,
-  which move together (`masks.moveVertex` `vertices`); drags merge into one undo step.
+- **Editing.** `masks.*` commands (add / remove / copy / cut / paste / move / set / moveVertex /
+  translate / addVertex / removeVertex / toggleVertexSmooth / roundCorners / select / list;
+  `masks.add` takes a `cornerRadius` for a rounded rectangle); keyframe commands take `"mask": n`.
+  The Program monitor overlay drags vertices, Bézier handles, the whole mask and the feather /
+  expansion handles; double-clicking a mask opens a screen-space transform box that scales and
+  rotates it; a marquee from outside the shape or Shift-click selects several vertices, which move
+  together (`masks.moveVertex` `vertices`); drags merge into one undo step. Effect Controls copies a
+  mask (its keyframes held relative to the clip's start) onto the one application clipboard and
+  pastes it onto another effect, or moves it there by dragging its row.
 - **Tracking** (`render::track`, `masks.track`): Shi–Tomasi features inside the mask, pyramidal
   Lucas–Kanade (4 levels, 15×15 window) with a forward–backward check, then RANSAC + least squares
   for Position / Position & Rotation / Position, Scale & Rotation (2D Procrustes). Each frame's
