@@ -606,6 +606,10 @@ pub struct UiState {
     /// Free-draw (pen) mask being placed on the Program monitor (Effect Controls ▸ pen icon).
     #[serde(default)]
     pub mask_pen: Option<MaskPenDraft>,
+    /// The selected mask whose transform box is open on the Program monitor (double-click the mask
+    /// to open it, a click away from it to close it). Never saved.
+    #[serde(skip)]
+    pub mask_transform: Option<filmcraft_engine::masks::MaskSel>,
     /// Effect presets: the preset being renamed / the Save Preset dialog (open when Some).
     #[serde(default)]
     pub save_preset: Option<SavePresetDraft>,
@@ -1188,6 +1192,7 @@ impl Default for UiState {
             make_offline: None,
             color_dialog: None,
             mask_pen: None,
+            mask_transform: None,
             save_preset: None,
             mixer_preset_save: None,
             mixer_preset_apply: None,

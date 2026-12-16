@@ -2,13 +2,18 @@
 //! pen masks, per-mask Path / Feather / Opacity / Expansion / Inverted / mode) and on-monitor
 //! editing on the Program monitor (drag vertices, Bézier handles, the whole mask, feather,
 //! expansion and corner-roundness handles; a marquee or Shift-click selects several vertices,
-//! which move together; the pen places a free-draw Bézier mask).
+//! which move together; the pen places a free-draw Bézier mask). Double-clicking a selected mask
+//! opens a screen-space transform box around it (eight resize handles, rotation just outside the
+//! box, the cursor shows what each zone does); a click away from the box, or Esc, closes it.
 //!
 //! Automation ids: `effectControls.<effect>.mask.{ellipse,polygon,pen}`,
 //! `effectControls.<effect>.mask<k>` (+ `.mode`, `.inverted`, `.delete`, and the parameter rows
 //! `effectControls.<effect>.mask<k>.<param>.*`), `program.mask.vertex.<i>`, `program.mask.in.<i>`,
 //! `program.mask.out.<i>`, `program.mask.body`, `program.mask.feather`, `program.mask.expansion`,
-//! `program.mask.roundness`, `program.mask.marquee`, `program.maskPen`.
+//! `program.mask.roundness`, `program.mask.marquee`, `program.maskPen`,
+//! `program.mask.transform.box`, `program.mask.transform.handle.<i>` (0–3 the corners TL, TR, BR,
+//! BL, 4–7 the middles of the top, right, bottom and left edges), `program.mask.transform.rotate.<i>`
+//! (just outside corner `i`).
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use filmcraft_geom::{Affine, Vec2};
@@ -18,9 +23,21 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::icons::{self, Icon};
+use crate::panels::graphics::handle_points;
 use crate::theme::Tokens;
 
 const ROW_H: f32 = 22.0;
+
+/// Screen-space padding around the mask's outline in the transform box, so the resize handles sit
+/// clear of the shape.
+const BOX_PAD: f32 = 8.0;
+/// How close (in points) the pointer must be to a resize handle to grab it, and the drawn squares:
+/// corners and edge middles.
+const BOX_GRAB: f32 = 8.0;
+const BOX_CORNER: f32 = 5.0;
+const BOX_EDGE: f32 = 4.0;
+/// How far outside the box (from its edges and corners) the pointer rotates the mask.
+const BOX_ROTATE_REACH: f32 = 24.0;
 
 /// Whether an effect instance takes masks (video effects and Opacity; not Motion or graphic layers).
 pub fn maskable(e: &EffectInstance) -> bool {
@@ -236,6 +253,10 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         pen_overlay(app, ui, pic, frame);
         return;
     }
+    // a transform box left by a mask that is gone, or by another mask, closes
+    if app.ui.mask_transform.is_some() && app.ui.mask_transform != app.session.state.selected_mask {
+        app.ui.mask_transform = None;
+    }
     let Some(sel) = app.session.state.selected_mask else { return };
     // (the mask stays selected: its handles come back with its clip, #1341)
     if !app.session.state.selection.contains(&sel.clip) {
@@ -295,6 +316,23 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     if ui.input(|i| i.pointer.any_pressed()) {
         gesture += 1;
         ui.data_mut(|d| d.insert_temp(gesture_id, gesture));
+    }
+    // ---- transform box: double-clicking the selected mask opens it, a click away closes it
+    let inside_at = |p: Pos2| inside(&flat, to_clip.apply(Vec2::new(p.x as f64, p.y as f64)));
+    if ui.input(|i| i.pointer.button_double_clicked(LEFT))
+        && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+        && inside_at(p)
+    {
+        app.ui.mask_transform = Some(sel);
+    }
+    if app.ui.mask_transform == Some(sel) {
+        transform_box(app, ui, &painter, pic, &to_screen, &to_clip, &path, &target, sel, gesture, &mut actions);
+        for (c, p) in actions {
+            if let Err(e) = app.session.execute(&c, p) {
+                app.ui.status = e.to_string();
+            }
+        }
+        return;
     }
     let clip_delta = |d: egui::Vec2| -> [f64; 2] {
         let v = lin_inv.apply(Vec2::new(d.x as f64, d.y as f64));
@@ -415,6 +453,205 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         if let Err(e) = app.session.execute(&c, p) {
             app.ui.status = e.to_string();
         }
+    }
+}
+
+/// What a press in the mask's transform box takes hold of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BoxGrab {
+    Move,
+    /// Handle `n` (see [`handle_points`]): 0–3 the corners TL, TR, BR, BL, 4–7 the edge middles.
+    Handle(usize),
+    Rotate,
+}
+
+/// A transform-box drag: where the button went down, the box and the mask path then (so scaling
+/// pins the opposite handle where it started, as the box follows the pointer), the sample and the
+/// turn so far (a rotation can go round more than once).
+#[derive(Clone, Debug)]
+struct BoxDrag {
+    grab: BoxGrab,
+    start: Pos2,
+    from: MaskPath,
+    quad: [Pos2; 4],
+    handles: [Pos2; 8],
+    pivot: Pos2,
+    angle: f64,
+    turned: f64,
+}
+
+/// The screen-space transform box of a mask: the bounding box of its flattened outline, padded by
+/// `pad` points, as TL, TR, BR, BL. `None` while the outline is not finite (nothing to box).
+fn box_quad(screen: &[Pos2], pad: f32) -> Option<[Pos2; 4]> {
+    let r = Rect::from_points(screen).expand(pad);
+    (r.is_finite() && r.is_positive()).then(|| [r.min, pos2(r.max.x, r.min.y), r.max, pos2(r.min.x, r.max.y)])
+}
+
+/// What a pointer at `p` is over: a resize handle, the box's body, the rotate ring just outside it,
+/// or nothing (a click that lets go of the box).
+fn box_grab(quad: &[Pos2; 4], handles: &[Pos2; 8], p: Pos2) -> Option<BoxGrab> {
+    if let Some(n) = handles.iter().position(|h| (*h - p).length() <= BOX_GRAB) {
+        return Some(BoxGrab::Handle(n));
+    }
+    if Rect::from_points(quad).contains(p) {
+        return Some(BoxGrab::Move);
+    }
+    let n = quad.len();
+    let near = (0..n).any(|i| seg_dist(p, quad[i], quad[(i + 1) % n]) <= BOX_ROTATE_REACH);
+    near.then_some(BoxGrab::Rotate)
+}
+
+/// The handle opposite `n` (the corner or edge that stays put while `n` is dragged).
+fn box_opposite(n: usize) -> usize {
+    if n < 4 { (n + 2) % 4 } else { 4 + (n - 4 + 2) % 4 }
+}
+
+/// The screen-space affine a transform-box drag applies: a move, a rotation about the box's centre,
+/// or a scale about the handle opposite the dragged one (a corner both axes, an edge only its own).
+fn box_affine(grab: BoxGrab, start: Pos2, cur: Pos2, quad: &[Pos2; 4], handles: &[Pos2; 8], turned: f64) -> Affine {
+    let about = |pivot: Pos2, m: Affine| {
+        let (x, y) = (pivot.x as f64, pivot.y as f64);
+        Affine::translate(x, y).then_apply(&m).then_apply(&Affine::translate(-x, -y))
+    };
+    match grab {
+        BoxGrab::Move => Affine::translate((cur.x - start.x) as f64, (cur.y - start.y) as f64),
+        BoxGrab::Rotate => about(Rect::from_points(quad).center(), Affine::rotate_deg(turned)),
+        BoxGrab::Handle(n) => {
+            let pin = handles[box_opposite(n)];
+            let factor = |v: f32, d: f32| if d.abs() < 1.0 { 1.0 } else { f64::from((v / d).max(0.01)) };
+            let (dx, dy) = (start.x - pin.x, start.y - pin.y);
+            let (sx, sy) = match n {
+                0..=3 => (factor(cur.x - pin.x, dx), factor(cur.y - pin.y, dy)),
+                4 | 6 => (1.0, factor(cur.y - pin.y, dy)),
+                _ => (factor(cur.x - pin.x, dx), 1.0),
+            };
+            about(pin, Affine::scale(sx, sy))
+        }
+    }
+}
+
+fn angle_of(v: egui::Vec2) -> f64 {
+    f64::from(v.y.atan2(v.x).to_degrees())
+}
+
+/// The pointer for what it is over in the transform box: a resize arrow on a handle, a move arrow
+/// inside the box, and a code-drawn rotate arrow in the ring outside it.
+fn box_cursor(ui: &egui::Ui, painter: &egui::Painter, pic: Rect, grab: BoxGrab, centre: Pos2, handles: &[Pos2; 8], at: Pos2) {
+    match grab {
+        BoxGrab::Move => ui.ctx().set_cursor_icon(egui::CursorIcon::Move),
+        BoxGrab::Handle(n) => ui.ctx().set_cursor_icon(crate::panels::transform_handles::resize_cursor(handles[n] - centre)),
+        BoxGrab::Rotate => {
+            let out = (at - centre).normalized();
+            crate::panels::transform_handles::rotate_pointer(
+                &painter.with_clip_rect(pic.expand(BOX_ROTATE_REACH + 16.0)),
+                at,
+                if out.is_finite() { out } else { vec2(0.0, -1.0) },
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        }
+    }
+}
+
+/// The selected mask's screen-space transform box: eight resize handles, the rotate ring just
+/// outside it and the drags that move, scale and rotate it (`masks.set` with the transformed path,
+/// one undo step per drag). A click away from the box, or Esc, lets go of the mask and closes it.
+#[allow(clippy::too_many_arguments)]
+fn transform_box(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    pic: Rect,
+    to_screen: &Affine,
+    to_clip: &Affine,
+    path: &MaskPath,
+    target: &Value,
+    sel: filmcraft_engine::masks::MaskSel,
+    gesture: u64,
+    actions: &mut Vec<(String, Value)>,
+) {
+    let col = Color32::from_rgb(0x5a, 0xb4, 0xff);
+    let screen: Vec<Pos2> = path.flatten(0.5).iter().map(|v| sp(to_screen, *v)).collect();
+    let Some(quad) = box_quad(&screen, BOX_PAD) else { return };
+    let handles = handle_points(&quad);
+    let centre = Rect::from_points(&quad).center();
+    let id = egui::Id::unique(("mask-transform", sel.clip.0, sel.effect, sel.mask));
+    let drag_id = id.with("drag");
+    // the picture first, so a click on the box (registered after) wins over this click-away
+    let bg = ui.interact(pic, id.with("bg"), Sense::click());
+    app.auto.add("program.mask.transform.background", pic, "Mask transform background");
+    // the box and the rotate ring just outside it take drags
+    let area = Rect::from_points(&quad).union(Rect::from_points(&handles));
+    let resp = ui.interact(area.expand(BOX_ROTATE_REACH * 2.0), id, Sense::click_and_drag());
+    painter.add(egui::Shape::closed_line(quad.to_vec(), Stroke::new(1.0, col)));
+    app.auto.add("program.mask.transform.box", Rect::from_points(&quad), "mask transform box");
+    let grab = vec2(BOX_GRAB, BOX_GRAB) * std::f32::consts::SQRT_2;
+    for (n, h) in handles.iter().enumerate() {
+        let s = if n < 4 { BOX_CORNER } else { BOX_EDGE };
+        painter.rect_filled(Rect::from_center_size(*h, vec2(s, s)), 0.0, Color32::WHITE);
+        painter.rect_stroke(Rect::from_center_size(*h, vec2(s, s)), 0.0, Stroke::new(1.0, col), egui::StrokeKind::Middle);
+        app.auto.add(&format!("program.mask.transform.handle.{n}"), Rect::from_center_size(*h, grab), "mask scale handle");
+    }
+    for (n, q) in quad.iter().enumerate() {
+        let out = (*q - centre).normalized();
+        app.auto.add(&format!("program.mask.transform.rotate.{n}"), Rect::from_center_size(*q + out * 14.0, vec2(10.0, 10.0)), "mask rotate");
+    }
+    let left = egui::PointerButton::Primary;
+    if resp.drag_started_by(left) {
+        let p = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).unwrap_or(centre);
+        match box_grab(&quad, &handles, p) {
+            Some(grab) => {
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        drag_id,
+                        BoxDrag { grab, start: p, from: path.clone(), quad, handles, pivot: centre, angle: angle_of(p - centre), turned: 0.0 },
+                    )
+                });
+            }
+            None => {
+                ui.data_mut(|d| d.remove::<BoxDrag>(drag_id));
+            }
+        }
+    }
+    let drag: Option<BoxDrag> = ui.data(|d| d.get_temp(drag_id));
+    if let Some(mut d) = drag
+        && resp.dragged_by(left)
+    {
+        let cur = resp.interact_pointer_pos().unwrap_or(d.start);
+        let off = cur - d.pivot;
+        if d.grab == BoxGrab::Rotate && off.length() >= 1.0 {
+            let a = angle_of(off);
+            d.turned += (a - d.angle + 180.0).rem_euclid(360.0) - 180.0;
+            d.angle = a;
+            ui.data_mut(|m| m.insert_temp(drag_id, d.clone()));
+        }
+        if resp.drag_started_by(left) || resp.drag_delta() != egui::Vec2::ZERO {
+            // the drag's screen-space affine, carried through the clip↔screen mapping so it applies
+            // in the mask's own (clip pixel) coordinates whatever Motion does to the picture
+            let c = to_clip.then_apply(&box_affine(d.grab, d.start, cur, &d.quad, &d.handles, d.turned)).then_apply(to_screen);
+            let next = d.from.transformed(&c);
+            if next.vertices.iter().all(|v| [v.p, v.t_in, v.t_out].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
+                let mut p = target.clone();
+                if let Some(o) = p.as_object_mut() {
+                    o.insert("path".into(), filmcraft_engine::masks::path_to_json(&next));
+                    o.insert("merge".into(), json!(format!("box-{gesture}")));
+                }
+                actions.push(("masks.set".into(), p));
+            }
+        }
+        box_cursor(ui, painter, pic, d.grab, centre, &d.handles, cur);
+    } else if let Some(p) = resp.hover_pos()
+        && let Some(grab) = box_grab(&quad, &handles, p)
+    {
+        box_cursor(ui, painter, pic, grab, centre, &handles, p);
+    }
+    if resp.drag_stopped() {
+        ui.data_mut(|d| d.remove::<BoxDrag>(drag_id));
+    }
+    let clicked_away = resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| box_grab(&quad, &handles, p).is_none());
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape)) && ui.ctx().memory(|m| m.focused().is_none());
+    if clicked_away || bg.clicked() || escape {
+        app.ui.mask_transform = None;
+        actions.push(("masks.select".into(), json!({"none": true})));
     }
 }
 
@@ -1027,5 +1264,51 @@ mod tests {
         assert_eq!(constrain_45(o, o), o);
         let nan = pos2(f32::NAN, 1.0);
         assert!(constrain_45(o, nan).x.is_nan());
+    }
+
+    #[test]
+    fn box_quad_pads_the_outline_and_rejects_degenerate_input() {
+        let q = box_quad(&[pos2(10.0, 20.0), pos2(30.0, 30.0)], BOX_PAD).unwrap();
+        assert_eq!(q[0], pos2(10.0 - BOX_PAD, 20.0 - BOX_PAD));
+        assert_eq!(q[1], pos2(30.0 + BOX_PAD, 20.0 - BOX_PAD));
+        assert_eq!(q[2], pos2(30.0 + BOX_PAD, 30.0 + BOX_PAD));
+        assert_eq!(q[3], pos2(10.0 - BOX_PAD, 30.0 + BOX_PAD));
+        assert!(box_quad(&[], BOX_PAD).is_none(), "no outline, no box");
+        assert!(box_quad(&[pos2(f32::NAN, 0.0)], BOX_PAD).is_none());
+    }
+
+    #[test]
+    fn box_grab_names_the_zone_under_the_pointer() {
+        let quad = [pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(100.0, 50.0), pos2(0.0, 50.0)];
+        let h = handle_points(&quad);
+        assert_eq!(box_grab(&quad, &h, pos2(0.0, 0.0)), Some(BoxGrab::Handle(0)));
+        assert_eq!(box_grab(&quad, &h, pos2(100.0, 25.0)), Some(BoxGrab::Handle(5)));
+        assert_eq!(box_grab(&quad, &h, pos2(50.0, 25.0)), Some(BoxGrab::Move));
+        // just outside an edge (within the rotate reach) rotates, as beside a corner
+        assert_eq!(box_grab(&quad, &h, pos2(50.0, -12.0)), Some(BoxGrab::Rotate));
+        assert_eq!(box_grab(&quad, &h, pos2(-10.0, 25.0)), Some(BoxGrab::Rotate));
+        // beyond the rotate reach there is nothing to grab: a click here lets go of the box
+        assert_eq!(box_grab(&quad, &h, pos2(50.0, -BOX_ROTATE_REACH - 6.0)), None);
+    }
+
+    #[test]
+    fn box_handle_scales_about_the_opposite_handle_and_rotation_keeps_distances() {
+        let quad = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(0.0, 10.0)];
+        let h = handle_points(&quad);
+        // drag the top-right corner (1) away from the bottom-left pin (3): x doubles, y is unchanged
+        let m = box_affine(BoxGrab::Handle(1), pos2(10.0, 0.0), pos2(20.0, 0.0), &quad, &h, 0.0);
+        let p = m.apply(Vec2::new(5.0, 5.0));
+        assert!((p.x - 10.0).abs() < 1e-6 && (p.y - 5.0).abs() < 1e-6, "{p:?}");
+        // dragging the right edge handle (5) changes only the width
+        let m = box_affine(BoxGrab::Handle(5), pos2(10.0, 5.0), pos2(15.0, 5.0), &quad, &h, 0.0);
+        let p = m.apply(Vec2::new(4.0, 4.0));
+        assert!((p.x - 6.0).abs() < 1e-6 && (p.y - 4.0).abs() < 1e-6, "{p:?}");
+        // rotation about the box's centre keeps the centre and every distance from it
+        let c0 = Vec2::new(5.0, 5.0);
+        let m = box_affine(BoxGrab::Rotate, pos2(0.0, 0.0), pos2(0.0, 0.0), &quad, &h, 90.0);
+        let c = m.apply(c0);
+        assert!((c.x - c0.x).abs() < 1e-6 && (c.y - c0.y).abs() < 1e-6, "centre {c:?}");
+        let corner = Vec2::new(10.0, 0.0);
+        assert!(((m.apply(corner) - c0).length() - (corner - c0).length()).abs() < 1e-6);
     }
 }

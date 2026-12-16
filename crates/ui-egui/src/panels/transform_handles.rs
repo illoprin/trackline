@@ -491,7 +491,7 @@ fn cursor(ui: &egui::Ui, pl: &Placement, grab: Grab, at: Pos2, pic: Rect) {
 
 /// Premiere's rotate pointer: a curved double arrow at `at`, bulging along `out` (away from the
 /// box), so it turns to face outward wherever the pointer is around the box.
-fn rotate_pointer(painter: &egui::Painter, at: Pos2, out: egui::Vec2) {
+pub(crate) fn rotate_pointer(painter: &egui::Painter, at: Pos2, out: egui::Vec2) {
     const R: f32 = 9.0;
     const SWEEP: f32 = 1.6;
     let c = at - out * R;
@@ -605,6 +605,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     }
     if double
         && app.ui.gfx_edit.is_none()
+        && app.ui.mask_transform.is_none()
         && let Some(p) = ui.input(|i| i.pointer.interact_pos()).filter(|p| pic.contains(*p) && ui.rect_contains_pointer(pic))
         && let Some(clip) = clip_under(app, pic, frame, p)
     {
