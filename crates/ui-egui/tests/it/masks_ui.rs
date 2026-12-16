@@ -20,12 +20,22 @@ struct Driver {
 
 impl Driver {
     fn demo() -> Self {
+        Self::build(None)
+    }
+    /// A driver whose frames are 1/60 s apart, so two queued clicks make a double-click.
+    fn demo_fast() -> Self {
+        Self::build(Some(1.0 / 60.0))
+    }
+    fn build(step_dt: Option<f32>) -> Self {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session).with_control(rx);
         let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
         let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
+        if let Some(dt) = step_dt {
+            b = b.with_step_dt(dt);
+        }
         if shots.is_some() {
             b = b.wgpu().with_pixels_per_point(1.0);
         }
@@ -562,4 +572,77 @@ fn presets_bin_drag_and_save_dialog() {
     assert_eq!(mine["keyframes"], "Anchor to In Point");
     assert_eq!(mine["masks"], 1);
     d.rect("effects.preset.My Vignette");
+}
+
+/// Double-clicking a selected mask opens a screen-space transform box with eight resize handles
+/// and a rotate ring; a corner scales the mask about the opposite corner (one undo step), a drag
+/// in the ring rotates it, and a click away from the box closes it and lets go of the mask.
+#[test]
+fn transform_box_scales_rotates_and_closes_on_a_click_away() {
+    let mut d = Driver::demo_fast();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("effects.apply", json!({"effect": "gaussian_blur"}));
+    d.exec("masks.add", json!({"clip": id, "effect": "gaussian_blur", "shape": "ellipse", "center": [960, 540], "size": [800, 500]}));
+    d.frames(3);
+    let undo = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let bounds = |d: &mut Driver| -> (f64, f64, f64, f64) {
+        let m = d.masks();
+        let vs = m[0]["path"]["vertices"].as_array().unwrap();
+        let xs: Vec<f64> = vs.iter().map(|v| v["p"][0].as_f64().unwrap()).collect();
+        let ys: Vec<f64> = vs.iter().map(|v| v["p"][1].as_f64().unwrap()).collect();
+        (
+            xs.iter().cloned().fold(f64::INFINITY, f64::min),
+            ys.iter().cloned().fold(f64::INFINITY, f64::min),
+            xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+            ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+
+    // closed until the mask is double-clicked; the vertex handles it replaces are shown first
+    assert!(!d.has("program.mask.transform.box"), "no box before the double-click");
+    d.rect("program.mask.vertex.0");
+    let body = d.rect("program.mask.body");
+    d.ok("ui.click", json!({"x": body[0] + body[2] / 2.0, "y": body[1] + body[3] / 2.0, "count": 2}));
+    d.frames(3);
+    assert!(d.has("program.mask.transform.box"), "the double-click opens the box");
+    for n in 0..8 {
+        d.rect(&format!("program.mask.transform.handle.{n}"));
+    }
+    for n in 0..4 {
+        d.rect(&format!("program.mask.transform.rotate.{n}"));
+    }
+    assert!(!d.has("program.mask.vertex.0"), "the transform box replaces the vertex handles");
+    d.shot("mask-transform-box");
+
+    // the bottom-right corner (2) scales the mask about the top-left (0), in one undo step
+    let (x0, y0, x1, y1) = bounds(&mut d);
+    let undo0 = undo(&mut d);
+    d.drag("program.mask.transform.handle.2", 60.0, 60.0);
+    let (nx0, ny0, nx1, ny1) = bounds(&mut d);
+    assert!(nx1 - nx0 > x1 - x0 + 20.0 && ny1 - ny0 > y1 - y0 + 20.0, "the box grew: {}×{} → {}×{}", x1 - x0, y1 - y0, nx1 - nx0, ny1 - ny0);
+    assert!(nx1 - x1 > 40.0 && ny1 - y1 > 40.0, "the dragged corner followed the pointer: ({x1},{y1}) → ({nx1},{ny1})");
+    assert!(nx0 - x0 < (nx1 - x1) * 0.4 && ny0 - y0 < (ny1 - y1) * 0.4, "the opposite corner stayed put: ({x0},{y0}) → ({nx0},{ny0})");
+    assert_eq!(undo(&mut d), undo0 + 1, "one undo step per drag");
+
+    // a drag in the rotate ring just outside a corner turns the mask
+    let before = d.masks()[0]["path"].clone();
+    let undo1 = undo(&mut d);
+    d.drag("program.mask.transform.rotate.1", 0.0, 60.0);
+    assert_ne!(d.masks()[0]["path"], before, "the rotation changed the path");
+    assert_eq!(undo(&mut d), undo1 + 1, "one undo step for the rotation");
+    d.shot("mask-transform-rotated");
+
+    // a click on the picture away from the box closes it and lets go of the mask,
+    // which stays in the project
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + 6.0, "y": pic[1] + 6.0}));
+    d.frames(3);
+    assert!(!d.has("program.mask.transform.box"), "the click away closed the box");
+    assert!(d.masks().iter().all(|m| m["selected"] != true), "and let go of the mask");
+    assert_eq!(d.masks().len(), 1, "the mask is still there");
 }
