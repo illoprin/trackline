@@ -7,10 +7,10 @@
 //! box, the cursor shows what each zone does); a click away from the box, or Esc, closes it.
 //!
 //! Automation ids: `effectControls.<effect>.mask.{ellipse,polygon,pen}`,
-//! `effectControls.<effect>.mask<k>` (+ `.mode`, `.inverted`, `.delete`, and the parameter rows
-//! `effectControls.<effect>.mask<k>.<param>.*`), `program.mask.vertex.<i>`, `program.mask.in.<i>`,
-//! `program.mask.out.<i>`, `program.mask.body`, `program.mask.feather`, `program.mask.expansion`,
-//! `program.mask.roundness`, `program.mask.marquee`, `program.maskPen`,
+//! `effectControls.<effect>.mask<k>` (+ `.copy`, `.cut`, `.mode`, `.inverted`, `.delete`, and the
+//! parameter rows `effectControls.<effect>.mask<k>.<param>.*`), `program.mask.vertex.<i>`,
+//! `program.mask.in.<i>`, `program.mask.out.<i>`, `program.mask.body`, `program.mask.feather`,
+//! `program.mask.expansion`, `program.mask.roundness`, `program.mask.marquee`, `program.maskPen`,
 //! `program.mask.transform.box`, `program.mask.transform.handle.<i>` (0–3 the corners TL, TR, BR,
 //! BL, 4–7 the middles of the top, right, bottom and left edges), `program.mask.transform.rotate.<i>`
 //! (just outside corner `i`).
@@ -27,6 +27,17 @@ use crate::panels::graphics::handle_points;
 use crate::theme::Tokens;
 
 const ROW_H: f32 = 22.0;
+
+/// A mask row being dragged between effects in Effect Controls: what is moving and the effect row
+/// the pointer is over (the drop target). The move itself is `masks.move`, one undo step.
+#[derive(Clone, Debug)]
+pub struct MaskDrag {
+    pub clip: u64,
+    pub effect: usize,
+    pub mask: usize,
+    pub name: String,
+    pub target: Option<usize>,
+}
 
 /// Screen-space padding around the mask's outline in the transform box, so the resize handles sit
 /// clear of the shape.
@@ -100,7 +111,7 @@ pub(crate) fn effect_rows(
         let key = format!("mask:{}:{}:{}", clip.0, idx, k);
         let open = !app.ui.collapsed_fx.contains(&key);
         let selected = app.session.state.selected_mask == Some(filmcraft_engine::masks::MaskSel { clip, effect: idx, mask: k });
-        let (r, resp) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::click_and_drag());
         if selected {
             ui.painter().rect_filled(crate::panels::effect_controls::row_fill(r), 0.0, t.row_selected);
         } else if resp.hovered() {
@@ -132,6 +143,13 @@ pub(crate) fn effect_rows(
         );
         let base = format!("effectControls.{}.mask{k}", e.effect);
         app.auto.add(&base, r, &m.name);
+        // the row drags to another effect of the clip (a move; `masks.move` on release)
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            app.ui.mask_drag = Some(MaskDrag { clip: clip.0, effect: idx, mask: k, name: m.name.clone(), target: None });
+        }
+        if app.ui.mask_drag.as_ref().is_some_and(|d| d.clip == clip.0 && d.effect == idx && d.mask == k) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
         // mode
         let mr = Rect::from_min_size(pos2(r.max.x - 118.0, r.min.y + 2.0), vec2(96.0, ROW_H - 4.0));
         let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(mr).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -161,6 +179,18 @@ pub(crate) fn effect_rows(
             }
         }
         resp.context_menu(|ui| {
+            let copy = ui.button(tl!("Copy Mask"));
+            app.auto.add(&format!("{base}.copy"), copy.rect, "Copy Mask");
+            if copy.clicked() {
+                actions.push(("masks.copy".into(), json!({"clip": clip.0, "effect": idx, "mask": k})));
+                ui.close();
+            }
+            let cut = ui.button(tl!("Cut Mask"));
+            app.auto.add(&format!("{base}.cut"), cut.rect, "Cut Mask");
+            if cut.clicked() {
+                actions.push(("masks.cut".into(), json!({"clip": clip.0, "effect": idx, "mask": k})));
+                ui.close();
+            }
             if ui.button(tl!("Delete Mask")).clicked() {
                 actions.push(("masks.remove".into(), json!({"clip": clip.0, "effect": idx, "mask": k})));
                 ui.close();

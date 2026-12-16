@@ -371,11 +371,21 @@ fn wheel_pan(app: &mut FilmcraftApp, ui: &mut egui::Ui, lane: Rect) -> bool {
 /// Show the effect's name below-right of the pointer while its row is being reordered, using the
 /// same translucent blue plate and white label as the "reordering tabs" ghost.
 fn paint_effect_drag_label(ui: &egui::Ui, drag: Option<&EffectDrag>, t: &Tokens) -> Option<Rect> {
-    let drag = drag?;
+    paint_drag_label(ui, &drag?.name, egui::Id::unique("effect-drag-label"), t)
+}
+
+/// The same ghost for a mask row dragged between effects.
+fn paint_mask_drag_label(ui: &egui::Ui, drag: Option<&crate::panels::masks::MaskDrag>, t: &Tokens) -> Option<Rect> {
+    paint_drag_label(ui, &drag?.name, egui::Id::unique("mask-drag-label"), t)
+}
+
+/// A named, translucent blue plate with a white label below-right of the pointer (the shared drag
+/// ghost), on its own tooltip layer `id`.
+fn paint_drag_label(ui: &egui::Ui, name: &str, id: egui::Id, t: &Tokens) -> Option<Rect> {
     let pointer = ui.input(|i| i.pointer.latest_pos())?;
     let ctx = ui.ctx();
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("effect-drag-label")));
-    let galley = painter.layout_no_wrap(drag.name.clone(), Tokens::ui(12.0), Color32::WHITE);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
+    let galley = painter.layout_no_wrap(name.to_owned(), Tokens::ui(12.0), Color32::WHITE);
     let size = galley.size() + vec2(16.0, 8.0);
     let desired = pointer + vec2(12.0, 14.0);
     let screen = ctx.content_rect();
@@ -601,6 +611,19 @@ fn paste_effects(app: &mut FilmcraftApp, current_clip: ClipId) {
     );
     match result {
         Ok(value) => app.ui.status = tlf!("Pasted {count} effect(s)", count = value["inserted"].as_u64().unwrap_or(0)),
+        Err(error) => app.ui.status = error.to_string(),
+    }
+}
+
+/// Paste the mask on the application clipboard onto the effect (a video effect; see `masks.paste`),
+/// retimed to the clip's start and selected.
+fn paste_mask_to_effect(app: &mut FilmcraftApp, clip: ClipId, effect: usize) {
+    if app.session.state.mask_clipboard.is_none() {
+        app.ui.status = tl!("No mask has been copied").to_string();
+        return;
+    }
+    match app.session.execute("masks.paste", json!({"clip": clip.0, "effect": effect})) {
+        Ok(_) => app.ui.status = tl!("Mask pasted").to_string(),
         Err(error) => app.ui.status = error.to_string(),
     }
 }
@@ -945,6 +968,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if let Some(drag) = effect_drag.as_mut() {
         drag.target = None;
     }
+    // the mask drag's drop target is recomputed each frame from the pointer
+    if let Some(drag) = app.ui.mask_drag.as_mut() {
+        drag.target = None;
+    }
     let mut reorder = None;
     let selection_top = (bar.max.y + 2.0).min(zoom_bar.min.y);
     let selection_area =
@@ -1017,6 +1044,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     bui.painter().rect_filled(crate::panels::effect_controls::row_fill(r), 0.0, t.hover);
                 }
                 row_line(bui, r, &lane, &t);
+                // a mask row dragged over this effect: highlight it as the drop target (a video
+                // effect other than the mask's own)
+                if let Some(drag) = app.ui.mask_drag.as_mut()
+                    && drag.clip == clip.0
+                    && drag.effect != idx
+                    && crate::panels::masks::maskable(e)
+                    && bui.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p))
+                {
+                    drag.target = Some(idx);
+                }
+                if app.ui.mask_drag.as_ref().is_some_and(|drag| drag.clip == clip.0 && drag.target == Some(idx)) {
+                    bui.painter().rect_filled(r, 0.0, t.accent.gamma_multiply(0.22));
+                    bui.painter().rect_stroke(r, 0.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+                }
                 if first_added {
                     let line = Rect::from_min_max(pos2(r.min.x, r.min.y - 1.0), pos2(r.max.x, r.min.y + 1.0));
                     bui.painter().rect_filled(line, 0.0, t.accent.gamma_multiply(0.8));
@@ -1095,6 +1136,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 let mut save_preset = false;
                 let mut copy_effect = false;
                 let mut paste_effect = false;
+                let mut paste_mask = false;
                 let fx_id = e.effect.clone();
                 resp.context_menu(|ui| {
                     if !def.intrinsic && !filmcraft_project::graphic::is_layer(e) {
@@ -1120,6 +1162,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     if ps.clicked() {
                         paste_effect = true;
                         ui.close();
+                    }
+                    // a mask pastes onto a video effect (the mask itself carries its keyframes)
+                    if crate::panels::masks::maskable(e) {
+                        let has_mask = app.session.state.mask_clipboard.is_some();
+                        let pm = ui.add_enabled(has_mask, egui::Button::new(tl!("Paste Mask")));
+                        app.auto.add(&format!("effectControls.effect.{fx_id}.pasteMask"), pm.rect, "Paste Mask");
+                        if pm.clicked() {
+                            paste_mask = true;
+                            ui.close();
+                        }
                     }
                     if !def.intrinsic {
                         let clear = ui.button(tl!("Clear"));
@@ -1157,6 +1209,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 }
                 if paste_effect {
                     paste_effects(app, clip);
+                }
+                if paste_mask {
+                    paste_mask_to_effect(app, clip, idx);
                 }
                 if !open {
                     // a collapsed effect still previews its keyframes on the header row
@@ -1265,6 +1320,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             Err(error) => app.ui.status = error.to_string(),
         }
     }
+    // a mask row dragged onto another effect moves it there (`masks.move`, one undo step)
+    if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary))
+        && let Some(drag) = app.ui.mask_drag.take()
+        && let Some(to) = drag.target.filter(|to| *to != drag.effect)
+    {
+        match app.session.execute("masks.move", json!({"clip": drag.clip, "effect": drag.effect, "mask": drag.mask, "to": to})) {
+            Ok(_) => app.ui.status = tl!("Mask moved").to_string(),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
     // the ruler and the clip's bar, painted after the rows so rows scrolled up under them (their
     // lines and keyframes) stay hidden
     ui.painter().rect_filled(Rect::from_min_max(lane.min, pos2(lane.max.x, bar.max.y)), 0.0, t.tl_bg);
@@ -1311,6 +1376,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     keys.finish(app, ui);
     run(app, ui.ctx(), actions);
     paint_effect_drag_label(ui, effect_drag.as_ref(), &t);
+    paint_mask_drag_label(ui, app.ui.mask_drag.as_ref(), &t);
 }
 
 /// Premiere's collapsed-effect keyframe preview: while an effect is shut, its header row still
@@ -2343,6 +2409,15 @@ pub(crate) fn run(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<(Str
         if cmd == "ui.effectControls.pasteEffects" {
             if let Some((clip, _, _)) = selected_clip(app) {
                 paste_effects(app, clip);
+            }
+            continue;
+        }
+        // mask copy/cut fill the one clipboard and report it like the effects copy does
+        if cmd == "masks.copy" || cmd == "masks.cut" {
+            let label = if cmd == "masks.copy" { tl!("Mask copied") } else { tl!("Mask cut") };
+            match app.session.execute(&cmd, p) {
+                Ok(_) => app.ui.status = label.to_string(),
+                Err(error) => app.ui.status = error.to_string(),
             }
             continue;
         }

@@ -610,6 +610,9 @@ pub struct UiState {
     /// to open it, a click away from it to close it). Never saved.
     #[serde(skip)]
     pub mask_transform: Option<filmcraft_engine::masks::MaskSel>,
+    /// A mask row being dragged between effects in Effect Controls (a move, not a copy). Never saved.
+    #[serde(skip)]
+    pub mask_drag: Option<crate::panels::masks::MaskDrag>,
     /// Effect presets: the preset being renamed / the Save Preset dialog (open when Some).
     #[serde(default)]
     pub save_preset: Option<SavePresetDraft>,
@@ -1193,6 +1196,7 @@ impl Default for UiState {
             color_dialog: None,
             mask_pen: None,
             mask_transform: None,
+            mask_drag: None,
             save_preset: None,
             mixer_preset_save: None,
             mixer_preset_apply: None,
