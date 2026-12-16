@@ -42,6 +42,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             add,
         ),
         spec("masks.remove", "Delete Mask", r#"{"clip":id?,"effect":index|id?,"mask":n?}"#, remove),
+        spec("masks.copy", "Copy Mask", r#"{"clip":id?,"effect":index|id?,"mask":n?}"#, copy),
+        spec("masks.cut", "Cut Mask", r#"{"clip":id?,"effect":index|id?,"mask":n?}"#, cut),
+        spec("masks.paste", "Paste Mask", r#"{"clip":id?,"effect":index|id?}"#, paste),
+        spec("masks.move", "Move Mask", r#"{"clip":id?,"effect":index|id?,"mask":n?,"to":index|id}"#, move_to),
         spec(
             "masks.set",
             "Change Mask",
@@ -257,18 +261,24 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
+    remove_named(s, p, "Delete Mask", "masks.remove")
+}
+
+/// Remove the addressed mask as one undoable edit. `label` names the history step, `cmd` names the
+/// command in errors.
+fn remove_named(s: &mut Session, p: &Value, label: &str, cmd: &str) -> Result<Value> {
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
     let eff = p.get("effect").cloned();
-    let mask_i = u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip).map(|x| x.mask)).ok_or_else(|| bad("masks.remove", "need `mask`"))?;
+    let mask_i = u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip).map(|x| x.mask)).ok_or_else(|| bad(cmd, "need `mask`"))?;
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    s.edit("Delete Mask", move |pr, st| {
+    s.edit(label, move |pr, st| {
         let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let ei = effect_index(&it.effects, eff.as_ref(), sel, clip).ok_or_else(|| bad("masks.remove", "no such effect on clip"))?;
+        let ei = effect_index(&it.effects, eff.as_ref(), sel, clip).ok_or_else(|| bad(cmd, "no such effect on clip"))?;
         let e = &mut it.effects[ei];
         if mask_i >= e.masks.len() {
-            return Err(bad("masks.remove", format!("no mask {mask_i}")));
+            return Err(bad(cmd, format!("no mask {mask_i}")));
         }
         e.masks.remove(mask_i);
         if st.selected_mask.is_some_and(|x| x.clip == clip && x.effect == ei) {
@@ -277,6 +287,135 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Whether an effect instance takes masks: a video effect that is not Motion.
+fn takes_masks(e: &EffectInstance) -> bool {
+    e.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::Video) && e.effect != "motion"
+}
+
+/// The addressed mask cloned, with its clip's id, effect index, mask index and source In point
+/// (the clip start the copied keyframes are made relative to). A read-only lookup.
+fn read_mask(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, usize, usize, Tick, Mask)> {
+    let clip = target_clip(s, p)?;
+    let sel = s.state.selected_mask;
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (_, it) = seq.find_item(clip).ok_or_else(|| bad(cmd, "no such clip"))?;
+    let ei = effect_index(&it.effects, p.get("effect"), sel, clip).ok_or_else(|| bad(cmd, "no such effect on clip"))?;
+    let mi =
+        u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip && x.effect == ei).map(|x| x.mask)).ok_or_else(|| bad(cmd, "need `mask`"))?;
+    let m = it.effects[ei].masks.get(mi).ok_or_else(|| bad(cmd, format!("no mask {mi}")))?;
+    Ok((clip, ei, mi, it.source_in, m.clone()))
+}
+
+/// Shift every keyframe of a mask's parameters by `delta` (clip-start-relative retiming).
+fn shift_keyframes(m: &mut Mask, delta: Tick, cmd: &str) -> Result<()> {
+    if delta == Tick::ZERO {
+        return Ok(());
+    }
+    for id in filmcraft_project::mask::MASK_PARAMS {
+        let Some(param) = m.param_mut(id) else { continue };
+        for keyframe in &mut param.keyframes {
+            keyframe.time = Tick(keyframe.time.0.checked_add(delta.0).ok_or_else(|| bad(cmd, "retimed mask keyframe overflows"))?);
+        }
+    }
+    Ok(())
+}
+
+/// `masks.copy`: put the addressed mask on the application clipboard with its keyframes relative to
+/// the clip's start, replacing whatever it held (see [`crate::clipboard`]).
+fn copy(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "masks.copy";
+    let (_, _, _, source_in, mut mask) = read_mask(s, p, CMD)?;
+    let back = source_in.0.checked_neg().ok_or_else(|| bad(CMD, "clip start overflows"))?;
+    shift_keyframes(&mut mask, Tick(back), CMD)?;
+    crate::commands::set_mask_clipboard(s, crate::clipboard::MaskClipboard { mask });
+    Ok(json!({"copied": 1}))
+}
+
+/// `masks.cut`: `masks.copy` and remove the mask (the removal is the undo step).
+fn cut(s: &mut Session, p: &Value) -> Result<Value> {
+    copy(s, p)?;
+    remove_named(s, p, "Cut Mask", "masks.cut")?;
+    Ok(json!({"cut": 1}))
+}
+
+/// `masks.paste`: append the clipboard mask to the addressed effect, its keyframes retimed to the
+/// target clip's start, and select the new mask.
+fn paste(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "masks.paste";
+    let Some(clipboard) = s.state.mask_clipboard.clone() else { return Err(bad(CMD, "no mask has been copied")) };
+    let clip = target_clip(s, p)?;
+    let sel = s.state.selected_mask;
+    let eff = p.get("effect").cloned();
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let mask_i = s.edit("Paste Mask", move |pr, st| {
+        let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let ei = effect_index(&it.effects, eff.as_ref(), sel, clip).ok_or_else(|| bad(CMD, "no such effect on clip"))?;
+        if !takes_masks(&it.effects[ei]) {
+            return Err(bad(CMD, "masks apply to video effects (not Motion)"));
+        }
+        let mut mask = clipboard.mask.clone();
+        shift_keyframes(&mut mask, it.source_in, CMD)?;
+        let e = &mut it.effects[ei];
+        let mi = e.masks.len();
+        e.masks.push(mask);
+        st.selected_mask = Some(MaskSel { clip, effect: ei, mask: mi });
+        st.selected_effect = None;
+        Ok(mi)
+    })?;
+    Ok(json!({"mask": mask_i}))
+}
+
+/// `masks.move`: move the addressed mask to another effect of the same clip (by index or id),
+/// appending it there and selecting it, as one undo step.
+fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "masks.move";
+    let clip = target_clip(s, p)?;
+    let sel = s.state.selected_mask;
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (_, it) = seq.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
+    let from = effect_index(&it.effects, p.get("effect"), sel, clip).ok_or_else(|| bad(CMD, "no such effect on clip"))?;
+    let mi =
+        u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip && x.effect == from).map(|x| x.mask)).ok_or_else(|| bad(CMD, "need `mask`"))?;
+    if it.effects[from].masks.get(mi).is_none() {
+        return Err(bad(CMD, format!("no mask {mi}")));
+    }
+    let to = match p.get("to") {
+        Some(Value::Number(n)) => n.as_u64().map(|n| n as usize),
+        Some(Value::String(id)) => it.effects.iter().position(|e| &e.effect == id),
+        _ => None,
+    }
+    .ok_or_else(|| bad(CMD, "need `to` (an effect index or id)"))?;
+    if to == from {
+        return Err(bad(CMD, "the mask is already on that effect"));
+    }
+    if !it.effects.get(to).is_some_and(takes_masks) {
+        return Err(bad(CMD, "masks apply to a video effect (not Motion)"));
+    }
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let mi_new = s.edit("Move Mask", move |pr, st| {
+        let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let mask = {
+            let e = it.effects.get_mut(from).ok_or_else(|| bad(CMD, "no such effect on clip"))?;
+            if mi >= e.masks.len() {
+                return Err(bad(CMD, format!("no mask {mi}")));
+            }
+            e.masks.remove(mi)
+        };
+        let e = it.effects.get_mut(to).ok_or_else(|| bad(CMD, "no such target effect"))?;
+        if !takes_masks(e) {
+            return Err(bad(CMD, "masks apply to a video effect (not Motion)"));
+        }
+        let m = e.masks.len();
+        e.masks.push(mask);
+        st.selected_mask = Some(MaskSel { clip, effect: to, mask: m });
+        st.selected_effect = None;
+        Ok(m)
+    })?;
+    Ok(json!({"effect": to, "mask": mi_new}))
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {

@@ -518,6 +518,11 @@ pub struct EditorState {
     /// [`clipboard`]), so any other Copy empties this one.
     #[serde(skip)]
     pub graphic_layers_clipboard: Option<clipboard::GraphicLayersClipboard>,
+    /// A mask copied from Effect Controls ([`clipboard::MaskClipboard`]), or `None` unless it was
+    /// the last Copy: the application holds one clipboard (see [`clipboard`]), so any other Copy
+    /// empties this one.
+    #[serde(skip)]
+    pub mask_clipboard: Option<clipboard::MaskClipboard>,
     /// The last Edit ▸ Find… (Find Next continues it).
     #[serde(default)]
     pub find: Option<project_tools::FindState>,

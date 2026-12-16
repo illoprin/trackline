@@ -518,3 +518,160 @@ fn every_project_replacing_path_drops_pending_tracking_jobs() {
     }
     let _ = std::fs::remove_file(&tpl);
 }
+
+// ---------------------------------------------------------------- copy / cut / paste / move
+
+/// `masks.copy` puts one mask on the application clipboard; `masks.paste` appends it to another
+/// effect carrying every parameter and keyframe (one undo step, the pasted mask selected).
+#[test]
+fn copied_mask_carries_parameters_and_keyframes_to_another_effect() {
+    let (mut s, clip) = demo();
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "invert"})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    // a keyframed mask with non-default fields on Gaussian Blur
+    s.set_playhead(it.start);
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "gaussian_blur", "shape": "polygon", "center": [400, 400], "size": [200, 200]})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0, "param": "path"})).unwrap();
+    s.set_playhead(it.start + rate.tick_of(10));
+    s.execute("masks.translate", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0, "delta": [100, 0]})).unwrap();
+    s.execute("masks.set", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0, "feather": 42.0, "mode": "subtract", "inverted": true})).unwrap();
+    let source = s.active_sequence().unwrap().find_item(clip).unwrap().1.effect("gaussian_blur").unwrap().masks[0].clone();
+    let times: Vec<i64> = source.path.keyframes.iter().map(|k| k.time.0).collect();
+    let invert = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().position(|e| e.effect == "invert").unwrap();
+
+    s.execute("masks.copy", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0})).unwrap();
+    assert!(s.state.mask_clipboard.is_some(), "the mask landed on the clipboard");
+    let n = s.history.undo.len();
+    let r = s.execute("masks.paste", json!({"clip": clip.0, "effect": "invert"})).unwrap();
+    assert_eq!(r["mask"], 0);
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let m = &it.effect("invert").unwrap().masks[0];
+    assert_eq!(m.name, source.name);
+    assert_eq!(m.feather.f64_at(it.source_in), 42.0);
+    assert_eq!(m.mode, filmcraft_project::MaskMode::Subtract);
+    assert!(m.inverted);
+    // the same clip: keyframes keep their times (the copy is relative to its start)
+    assert_eq!(m.path.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(), times);
+    assert_eq!(s.state.selected_mask, Some(crate::masks::MaskSel { clip, effect: invert, mask: 0 }), "the pasted mask is selected");
+    assert_eq!(s.history.undo.len(), n + 1, "one undo step for the paste");
+    assert_eq!(it.effect("gaussian_blur").unwrap().masks.len(), 1, "the source is left alone");
+    s.undo();
+    assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.effect("invert").unwrap().masks.len(), 0, "undo removes the pasted mask");
+}
+
+/// `masks.cut` removes the mask (one undo step) and fills the clipboard; the paste restores it with
+/// its keyframes on another effect.
+#[test]
+fn cut_mask_fills_the_clipboard_and_paste_restores_it() {
+    let (mut s, clip) = demo();
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "invert"})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    s.set_playhead(it.start);
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "gaussian_blur", "shape": "polygon", "center": [400, 400], "size": [200, 200]})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0, "param": "path"})).unwrap();
+    s.set_playhead(it.start + rate.tick_of(10));
+    s.execute("masks.translate", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0, "delta": [100, 0]})).unwrap();
+    let times: Vec<i64> =
+        s.active_sequence().unwrap().find_item(clip).unwrap().1.effect("gaussian_blur").unwrap().masks[0].path.keyframes.iter().map(|k| k.time.0).collect();
+    let n = s.history.undo.len();
+    s.execute("masks.cut", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.effect("gaussian_blur").unwrap().masks.len(), 0, "the cut removed it");
+    assert_eq!(s.history.undo.len(), n + 1, "the removal is one undo step");
+    s.undo();
+    assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.effect("gaussian_blur").unwrap().masks.len(), 1, "undo brings the mask back");
+    s.execute("masks.paste", json!({"clip": clip.0, "effect": "invert"})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let m = &it.effect("invert").unwrap().masks[0];
+    assert_eq!(m.path.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(), times);
+}
+
+/// `masks.move` moves a mask to another effect of the same clip in one undo step, selecting it at
+/// its new home; Motion and the same effect are refused.
+#[test]
+fn mask_moves_between_effects_in_one_undo_step() {
+    let (mut s, clip) = demo();
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "gaussian_blur", "shape": "ellipse"})).unwrap();
+    let invert = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().position(|e| e.effect == "invert").unwrap();
+    let n = s.history.undo.len();
+    let r = s.execute("masks.move", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0, "to": "invert"})).unwrap();
+    assert_eq!(r["effect"], invert);
+    assert_eq!(r["mask"], 0);
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert_eq!(it.effect("gaussian_blur").unwrap().masks.len(), 0, "the source effect lost it");
+    assert_eq!(it.effect("invert").unwrap().masks.len(), 1, "the target effect gained it");
+    assert_eq!(s.state.selected_mask, Some(crate::masks::MaskSel { clip, effect: invert, mask: 0 }), "the moved mask is selected");
+    assert_eq!(s.history.undo.len(), n + 1, "one undo step");
+    s.undo();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert_eq!(it.effect("gaussian_blur").unwrap().masks.len(), 1, "undo moves it back");
+    assert_eq!(it.effect("invert").unwrap().masks.len(), 0);
+    assert!(s.execute("masks.move", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0, "to": "motion"})).is_err(), "Motion takes no masks");
+    assert!(
+        s.execute("masks.move", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 0, "to": "gaussian_blur"})).is_err(),
+        "the same effect is a no-op"
+    );
+}
+
+/// The copied keyframes are stored relative to the source clip's start, so a paste on another clip
+/// lands them relative to that clip's start.
+#[test]
+fn pasted_mask_keyframes_follow_the_target_clip_start() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (a, b) = {
+        let q = s.active_sequence().unwrap();
+        let items = &q.video_tracks[0].items;
+        (items[0].id, items[1].id)
+    };
+    s.execute("effects.apply", json!({"clips": [a.0, b.0], "effect": "gaussian_blur"})).unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let ia = s.active_sequence().unwrap().find_item(a).unwrap().1.clone();
+    s.set_playhead(ia.start);
+    s.execute("masks.add", json!({"clip": a.0, "effect": "gaussian_blur", "shape": "polygon", "center": [400, 400], "size": [200, 200]})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": a.0, "effect": "gaussian_blur", "mask": 0, "param": "path"})).unwrap();
+    s.set_playhead(ia.start + rate.tick_of(10));
+    s.execute("masks.translate", json!({"clip": a.0, "effect": "gaussian_blur", "mask": 0, "delta": [100, 0]})).unwrap();
+    let src: Vec<i64> =
+        s.active_sequence().unwrap().find_item(a).unwrap().1.effect("gaussian_blur").unwrap().masks[0].path.keyframes.iter().map(|k| k.time.0).collect();
+    // B starts three seconds into its media, so the copy must land three seconds later
+    let shift = rate.tick_of(72);
+    s.edit_sequence("test retime", |q, _, _| {
+        let (_, it) = q.find_item_mut(b).ok_or(filmcraft_edit::EditError::NoItem(b))?;
+        it.source_in = Tick(it.source_in.0 + shift.0);
+        Ok(())
+    })
+    .unwrap();
+    let ib = s.active_sequence().unwrap().find_item(b).unwrap().1.clone();
+    s.execute("masks.copy", json!({"clip": a.0, "effect": "gaussian_blur", "mask": 0})).unwrap();
+    s.execute("masks.paste", json!({"clip": b.0, "effect": "gaussian_blur"})).unwrap();
+    let m = &s.active_sequence().unwrap().find_item(b).unwrap().1.effect("gaussian_blur").unwrap().masks[0];
+    let want: Vec<i64> = src.iter().map(|t| t - ia.source_in.0 + ib.source_in.0).collect();
+    assert_eq!(m.path.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(), want);
+    assert_ne!(want, src, "the target clip starts at a different media time");
+}
+
+/// Copying a mask replaces whatever the one application clipboard held, and pasting with nothing
+/// copied is an error; any other Copy empties the mask clipboard.
+#[test]
+fn copying_a_mask_takes_the_one_clipboard_and_pasting_it_empty_fails() {
+    let (mut s, clip) = demo();
+    let err = s.execute("masks.paste", json!({"clip": clip.0, "effect": "opacity"})).unwrap_err().to_string();
+    assert!(err.contains("no mask has been copied"), "{err}");
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "opacity", "shape": "ellipse"})).unwrap();
+    // another kind of copy is on the clipboard first
+    s.state.effect_clipboard = Some(Default::default());
+    s.execute("masks.copy", json!({"clip": clip.0, "effect": "opacity", "mask": 0})).unwrap();
+    assert!(s.state.mask_clipboard.is_some() && s.state.effect_clipboard.is_none(), "the one clipboard now holds the mask");
+    // any other Copy empties the mask clipboard
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let fx = serde_json::to_value(it.effect("opacity").unwrap()).unwrap();
+    s.execute("effects.copy", json!({"sourceClip": clip.0, "sourceIn": it.source_in.0, "effects": [fx]})).unwrap();
+    assert!(s.state.mask_clipboard.is_none() && s.state.effect_clipboard.is_some(), "the effects took the clipboard back");
+    assert!(s.execute("masks.paste", json!({"clip": clip.0, "effect": "opacity"})).unwrap_err().to_string().contains("no mask has been copied"));
+}

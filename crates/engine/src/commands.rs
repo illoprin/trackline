@@ -4616,6 +4616,7 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.keyframe_clipboard = None;
     st.track_fx_clipboard = None;
     st.graphic_layers_clipboard = None;
+    st.mask_clipboard = None;
 }
 
 /// Put a copy of effects on the application clipboard: everything else it held goes, as the
@@ -4627,6 +4628,7 @@ pub(crate) fn set_effect_clipboard(s: &mut Session, effects: crate::clipboard::E
     s.state.keyframe_clipboard = None;
     s.state.track_fx_clipboard = None;
     s.state.graphic_layers_clipboard = None;
+    s.state.mask_clipboard = None;
     s.state.effect_clipboard = Some(effects);
 }
 
@@ -4638,6 +4640,7 @@ pub(crate) fn set_keyframe_clipboard(s: &mut Session, keyframes: crate::clipboar
     s.state.effect_clipboard = None;
     s.state.track_fx_clipboard = None;
     s.state.graphic_layers_clipboard = None;
+    s.state.mask_clipboard = None;
     s.state.keyframe_clipboard = Some(keyframes);
 }
 
@@ -4650,6 +4653,7 @@ pub(crate) fn set_track_effects_clipboard(s: &mut Session, effects: crate::clipb
     s.state.effect_clipboard = None;
     s.state.keyframe_clipboard = None;
     s.state.graphic_layers_clipboard = None;
+    s.state.mask_clipboard = None;
     s.state.track_fx_clipboard = Some(effects);
 }
 
@@ -4662,7 +4666,21 @@ pub(crate) fn set_graphic_layers_clipboard(s: &mut Session, layers: crate::clipb
     s.state.effect_clipboard = None;
     s.state.keyframe_clipboard = None;
     s.state.track_fx_clipboard = None;
+    s.state.mask_clipboard = None;
     s.state.graphic_layers_clipboard = Some(layers);
+}
+
+/// Put a mask copied in Effect Controls on the application clipboard, replacing everything else it
+/// held (one clipboard for the whole application).
+pub(crate) fn set_mask_clipboard(s: &mut Session, mask: crate::clipboard::MaskClipboard) {
+    s.state.clipboard.clear();
+    s.state.clipboard_markers.clear();
+    s.state.caption_clipboard.clear();
+    s.state.effect_clipboard = None;
+    s.state.keyframe_clipboard = None;
+    s.state.track_fx_clipboard = None;
+    s.state.graphic_layers_clipboard = None;
+    s.state.mask_clipboard = Some(mask);
 }
 
 /// Put a Lift or Extract cut on the clipboard; returns how many clips it holds (0 leaves the

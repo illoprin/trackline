@@ -3,10 +3,10 @@
 //! Whatever was copied last is what [`Session`](crate::Session)'s `edit.paste` applies, wherever it
 //! was copied from: timeline clips with their sequence markers (`EditorState::clipboard`), captions,
 //! the Effect Controls effects in [`EffectClipboard`], the keyframes copied from its lane in
-//! [`EffectKeyframeClipboard`], or the graphic layers copied in Essential Graphics in
-//! [`GraphicLayersClipboard`]. Every Copy replaces the clipboard, so only one of them holds
-//! anything at a time — copy keyframes and Paste pastes keyframes, copy clips and Paste pastes
-//! clips.
+//! [`EffectKeyframeClipboard`], a single mask in [`MaskClipboard`], or the graphic layers copied in
+//! Essential Graphics in [`GraphicLayersClipboard`]. Every Copy replaces the clipboard, so only one
+//! of them holds anything at a time — copy keyframes and Paste pastes keyframes, copy clips and
+//! Paste pastes clips.
 
 use filmcraft_project::{EffectInstance, Keyframe};
 use filmcraft_time::Tick;
@@ -37,6 +37,14 @@ pub struct EffectClipboard {
     pub source_clip: u64,
     pub source_in: Tick,
     pub effects: Vec<EffectInstance>,
+}
+
+/// A mask copied in Effect Controls (`masks.copy` / `masks.cut`). It holds every parameter and
+/// keyframe; the keyframes are stored relative to the source clip's start, so a paste
+/// (`masks.paste`) lands them relative to the target clip's start.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct MaskClipboard {
+    pub mask: filmcraft_project::Mask,
 }
 
 /// One copied keyframe of one animated parameter, timed from the playhead it was copied at.
