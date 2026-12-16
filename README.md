@@ -72,6 +72,12 @@ Select clip and press `Ctrl`+`Alt`+`S` to open script modal. Feature uses wavefo
 
 ### New effects, video and audio
 
+- **Deep Glow** (video): a cascaded HDR bloom — a soft-knee bright pass feeds a 13-tap downsample /
+  tent upsample pyramid added back in linear light and tone-mapped, with a halo that grows the alpha.
+  Tune it with Radius, Exposure, Threshold, Soft Knee, Falloff, Tint and Iterations.
+- **OTT Compressor** (audio): an aggressive three-band upward + downward compressor with
+  phase-coherent crossovers at 88.3 Hz and 2500 Hz, Depth, Time, In/Out Gain, Upward/Downward
+  Strength and per-band gain.
 - **Camera Shake** (video): procedural handheld shake with amount, frequency and rotation.
 - **Gate** (audio): a full noise gate with Threshold, Attack, Release, Hold, Floor and Gain, a
   sidechain section (Floor, Highpass, Lowpass) and an **Inverse** switch to hear what the gate cuts.
@@ -103,6 +109,14 @@ Select clip and press `Ctrl`+`Alt`+`S` to open script modal. Feature uses wavefo
 
 <p align="center"><sub><b>Effects as objects.</b> Select many, copy them to another clip, and reorder effects by drag.</sub></p>
 
+### Masks: shape, copy and move
+
+- **Transform box** — double-click a mask in the Program monitor for a screen-space box with eight
+  edge and corner handles that scale and rotate it, with hover cursors that show what each zone does.
+- **Copy, paste and drag a mask between effects** — right-click a mask in Effect Controls for
+  `Copy Mask` / `Paste Mask` (all parameters plus keyframes, kept relative to the clip's start,
+  through the shared clipboard), or drag the mask onto another effect to move it there.
+
 ### Audio Track Mixer: presets and track-to-track effects
 
 - **Save a whole track as a preset** with a name and a description, and apply it to any track.
@@ -128,6 +142,11 @@ Select clip and press `Ctrl`+`Alt`+`S` to open script modal. Feature uses wavefo
 - **Paste takes the target tracks into account**, not the tracks you copied from.
 - **Clip plates** with 4 px rounded corners and a subtle inset highlight, masked so waveforms and
   thumbnails clip to the rounding.
+
+### Project panel
+
+- **Import into the selected bin** — with a folder selected, `Ctrl+V` and `Ctrl+I` (File ▸ Import)
+  drop new footage straight into that folder.
 
 ### Text styles as project assets
 
