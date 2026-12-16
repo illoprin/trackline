@@ -1633,3 +1633,96 @@ mod tests {
         assert!(harness.query_by_label_contains("Undo").is_some(), "Edit menu should open on hover");
     }
 }
+
+#[cfg(test)]
+mod project_import_tests {
+    use super::*;
+    use crate::dock::PanelKind;
+    use filmcraft_project::{BinEntry, BinId, ItemId};
+
+    /// A PNG on disk to put on the clipboard or hand to the Import dialog.
+    fn png(dir: &std::path::Path, name: &str) -> String {
+        let path = dir.join(name);
+        image::RgbaImage::from_pixel(16, 9, image::Rgba([10, 20, 30, 255])).save(&path).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Whether `item` sits directly in `bin`.
+    fn in_bin(app: &FilmcraftApp, bin: BinId, item: ItemId) -> bool {
+        app.session.project.root.find_bin(bin).is_some_and(|b| b.children.iter().any(|e| matches!(e, BinEntry::Item(i) if *i == item)))
+    }
+
+    /// Ctrl+V with the Project panel focused and a folder selected imports into that folder, not
+    /// into the bin the panel shows (the root here).
+    #[test]
+    fn pasting_lands_in_the_selected_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        let bin = app.session.execute("file.newBin", json!({"name": "Selected"})).unwrap()["bin"].as_u64().unwrap();
+        app.ui.project_panel.selected_bin = Some(bin);
+        app.ui.focused = PanelKind::Project;
+        let file = png(dir.path(), "shot.png");
+        app.hooks.clipboard_media = Some(Box::new(move || Some(crate::ClipboardMedia::Files(vec![file.clone()]))));
+
+        let r = invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+        let item = ItemId(r["items"][0].as_u64().unwrap());
+        assert!(in_bin(&app, BinId(bin), item), "the paste landed in the selected folder");
+        assert!(!in_bin(&app, app.session.project.root.id, item), "and not in the shown bin (the root)");
+    }
+
+    /// File ▸ Import (Ctrl+I) with the Project panel focused also lands in the selected folder.
+    #[test]
+    fn the_import_dialog_lands_in_the_selected_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        let bin = app.session.execute("file.newBin", json!({"name": "Selected"})).unwrap()["bin"].as_u64().unwrap();
+        app.ui.project_panel.selected_bin = Some(bin);
+        app.ui.focused = PanelKind::Project;
+        let file = png(dir.path(), "shot.png");
+        app.hooks.pick_files = Some(Box::new(move |_| vec![file.clone()]));
+
+        let r = invoke(&mut app, &ctx, "file.import", json!({})).unwrap();
+        let item = ItemId(r["items"][0].as_u64().unwrap());
+        assert!(in_bin(&app, BinId(bin), item), "the import landed in the selected folder");
+        assert!(!in_bin(&app, app.session.project.root.id, item), "and not in the shown bin (the root)");
+    }
+
+    /// Without a folder selected — and when the selected bin no longer exists — a paste still goes
+    /// to the bin the panel shows.
+    #[test]
+    fn pasting_falls_back_to_the_shown_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        app.ui.focused = PanelKind::Project;
+        app.ui.project_panel.selected_bin = Some(424_242); // a bin that does not exist
+        let file = png(dir.path(), "shot.png");
+        app.hooks.clipboard_media = Some(Box::new(move || Some(crate::ClipboardMedia::Files(vec![file.clone()]))));
+
+        let r = invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+        let item = ItemId(r["items"][0].as_u64().unwrap());
+        assert!(in_bin(&app, app.session.project.root.id, item), "the shown bin (the root) took it");
+    }
+
+    /// A selected folder only takes the import while the Project panel is focused: with the
+    /// Timeline focused the paste still goes to the bin the panel shows.
+    #[test]
+    fn a_selected_folder_is_ignored_when_the_timeline_has_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        app.session.execute("file.newSequence", json!({"width": 16, "height": 16})).unwrap();
+        let bin = app.session.execute("file.newBin", json!({"name": "Selected"})).unwrap()["bin"].as_u64().unwrap();
+        app.ui.project_panel.selected_bin = Some(bin);
+        app.ui.focused = PanelKind::Timeline;
+        let file = png(dir.path(), "shot.png");
+        app.hooks.clipboard_media = Some(Box::new(move || Some(crate::ClipboardMedia::Files(vec![file.clone()]))));
+
+        let r = invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+        let item = ItemId(r["items"][0].as_u64().unwrap());
+        assert!(!in_bin(&app, BinId(bin), item), "the selected folder did not take it");
+        assert!(in_bin(&app, app.session.project.root.id, item), "the shown bin (the root) did");
+    }
+}
