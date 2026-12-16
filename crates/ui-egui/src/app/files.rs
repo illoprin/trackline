@@ -8,6 +8,18 @@ impl FilmcraftApp {
         panels::project::view_of(self, panels::project::shown_inst(self)).bin
     }
 
+    /// Destination of media pasted (Ctrl+V) with the Project panel focused: the folder selected
+    /// there when one is, so a paste lands in the selected bin, else the bin the shown view
+    /// displays. A selected bin that no longer exists falls back to the shown one.
+    pub fn paste_bin(&self) -> filmcraft_project::BinId {
+        self.ui
+            .project_panel
+            .selected_bin
+            .map(filmcraft_project::BinId)
+            .filter(|b| self.session.project.root.find_bin(*b).is_some())
+            .unwrap_or_else(|| self.import_bin())
+    }
+
     pub fn file_dialog(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         match id {
             "file.import" => {

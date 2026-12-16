@@ -641,9 +641,9 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             return Ok(json!({"dialog": "revert"}));
         }
         // Files or an image on the system clipboard paste into the Timeline, or import into the
-        // Project panel (#611). Copying clips puts their names there as text, so media copied
-        // *after* them still wins; media that was already there when Copy/Cut ran is ignored so
-        // Paste of cut/copied clips still works (#697).
+        // Project panel (#611): with a folder selected there, into that folder. Copying clips puts
+        // their names there as text, so media copied *after* them still wins; media that was already
+        // there when Copy/Cut ran is ignored so Paste of cut/copied clips still works (#697).
         "edit.paste" | "edit.pasteInsert"
             if params.as_object().is_none_or(|m| m.is_empty()) && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) =>
         {
@@ -872,7 +872,9 @@ fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
 }
 
 /// Paste the files or the image on the system clipboard: placed on the Timeline when it has focus,
-/// imported into the shown bin in the Project panel. None when the clipboard holds neither.
+/// imported into the Project panel's bin when it has focus. With a folder selected in the Project
+/// panel, the import lands in that folder; else in the bin the panel shows. None when the clipboard
+/// holds neither.
 fn paste_clipboard_media(app: &mut FilmcraftApp, insert: bool) -> Option<Result<Value, String>> {
     // The paste event already carries the image bytes. Prefer them: re-reading the OS clipboard
     // is racy (it may have changed) and the web host installs no clipboard-media hook.
@@ -899,7 +901,11 @@ fn paste_clipboard_media(app: &mut FilmcraftApp, insert: bool) -> Option<Result<
             Err(e) => return Some(Err(e)),
         },
     };
-    let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
+    let place = app.ui.focused == PanelKind::Timeline;
+    // With the Project panel focused, a selected folder takes the paste; the Timeline keeps the bin
+    // the Project panel shows (#611, folder paste).
+    let bin = if place { app.import_bin() } else { app.paste_bin() };
+    let params = json!({"paths": paths, "insert": insert, "place": place, "bin": bin.0});
     Some(app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string()))
 }
 
