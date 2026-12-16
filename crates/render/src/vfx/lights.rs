@@ -295,6 +295,175 @@ pub fn wonder_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     add_image(img, &acc, [inten * 1.5; 3], chv(e, "mode") == 1);
 }
 
+/// ACES filmic tone map (Narkowicz's fit) on one linear channel: highlights roll off smoothly
+/// towards white instead of clipping to a saturated hue.
+#[inline]
+fn aces(x: f32) -> f32 {
+    let x = x.max(0.0);
+    (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+}
+
+/// Bright pass for [`deep_glow`]: a soft quadratic knee around `threshold` on display luma.
+/// `threshold <= 0` keeps every opaque pixel whole, so text and shapes glow by their alpha.
+fn deep_glow_bright(img: &Image, threshold: f32, knee: f32) -> Image {
+    if threshold <= 0.0 {
+        return img.clone();
+    }
+    let mut out = img.clone();
+    let (lo, hi) = (threshold - knee, threshold + knee);
+    let inv = if hi > lo { 1.0 / (hi - lo) } else { 0.0 };
+    out.px.par_chunks_mut(4).for_each(|p| {
+        let a = p[3];
+        let w = if a <= 1e-6 {
+            0.0
+        } else {
+            let y = luma([p[0] / a, p[1] / a, p[2] / a]);
+            if inv == 0.0 {
+                f32::from(y >= threshold)
+            } else {
+                let t = ((y - lo) * inv).clamp(0.0, 1.0);
+                t * t
+            }
+        };
+        for v in p.iter_mut() {
+            *v *= w;
+        }
+    });
+    out
+}
+
+/// The 13-tap downsampling filter (Call of Duty: Advanced Warfare): balanced, so thin lines and
+/// moving letters do not flicker. Clamp-to-edge keeps the border from darkening. With `karis`,
+/// each tap is weighted by `1 / (1 + luma)` so a single super-bright pixel cannot flash as a block.
+fn deep_glow_down(src: &Image, karis: bool) -> Image {
+    const TAPS: [(f32, f32, f32); 13] = [
+        (-2.0, -2.0, 0.03125),
+        (0.0, -2.0, 0.0625),
+        (2.0, -2.0, 0.03125),
+        (-2.0, 0.0, 0.0625),
+        (0.0, 0.0, 0.125),
+        (2.0, 0.0, 0.0625),
+        (-2.0, 2.0, 0.03125),
+        (0.0, 2.0, 0.0625),
+        (2.0, 2.0, 0.03125),
+        (-1.0, -1.0, 0.125),
+        (1.0, -1.0, 0.125),
+        (-1.0, 1.0, 0.125),
+        (1.0, 1.0, 0.125),
+    ];
+    let (w, h) = ((src.w / 2).max(1), (src.h / 2).max(1));
+    let mut out = Image::new(w, h);
+    out.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        let cy = 2.0 * y as f32 + 1.0;
+        for x in 0..w {
+            let cx = 2.0 * x as f32 + 1.0;
+            let mut acc = [0.0f32; 4];
+            let mut wsum = 0.0f32;
+            for (dx, dy, k) in TAPS {
+                let s = src.sample_bilinear_clamped(cx + dx, cy + dy);
+                let kw = if karis { k / (1.0 + luma([s[0].max(0.0), s[1].max(0.0), s[2].max(0.0)])) } else { k };
+                for c in 0..4 {
+                    acc[c] += s[c] * kw;
+                }
+                wsum += kw;
+            }
+            if wsum > 1e-9 {
+                for c in 0..4 {
+                    row[x * 4 + c] = acc[c] / wsum;
+                }
+            }
+        }
+    });
+    out
+}
+
+/// Upsample `src` to `dw`×`dh` with a 3×3 tent filter (clamp-to-edge). `radius` scales the
+/// sampling step in source texels, so it sets how far the light spreads.
+fn deep_glow_up(src: &Image, dw: usize, dh: usize, radius: f32) -> Image {
+    let mut out = Image::new(dw, dh);
+    if dw == 0 || dh == 0 {
+        return out;
+    }
+    let (sx, sy) = (src.w as f32 / dw as f32, src.h as f32 / dh as f32);
+    let step = radius.max(0.0);
+    out.px.par_chunks_mut(dw * 4).enumerate().for_each(|(y, row)| {
+        let v = (y as f32 + 0.5) * sy;
+        for x in 0..dw {
+            let u = (x as f32 + 0.5) * sx;
+            let mut acc = [0.0f32; 4];
+            for (dy, wy) in [(-1.0f32, 1.0f32), (0.0, 2.0), (1.0, 1.0)] {
+                for (dx, wx) in [(-1.0f32, 1.0f32), (0.0, 2.0), (1.0, 1.0)] {
+                    let s = src.sample_bilinear_clamped(u + dx * step, v + dy * step);
+                    let k = wx * wy;
+                    for c in 0..4 {
+                        acc[c] += s[c] * k;
+                    }
+                }
+            }
+            for c in 0..4 {
+                row[x * 4 + c] = acc[c] * (1.0 / 16.0);
+            }
+        }
+    });
+    out
+}
+
+/// Deep Glow: a cascaded HDR bloom with a physically-plausible falloff. A soft-knee bright pass
+/// feeds a half-resolution pyramid (13-tap downsample, Karis average on the first step) that is
+/// summed back up; the accumulated light is tinted, added in linear light and the sum is tone
+/// mapped (ACES), so over-bright areas roll off to white. Threshold 0 glows every opaque pixel,
+/// which is what makes text and shapes on transparency glow by their alpha.
+pub fn deep_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let exposure = fv(e, "exposure", cx).max(0.0);
+    if exposure <= 1e-6 || img.w == 0 || img.h == 0 {
+        return;
+    }
+    let radius = fv(e, "radius", cx).clamp(0.0, 4.0);
+    let threshold = fv(e, "threshold", cx).max(0.0);
+    let knee = fv(e, "soft_knee", cx).clamp(0.0, 1.0) * 0.5;
+    let falloff = fv(e, "falloff", cx).clamp(0.1, 3.0);
+    let tint = lin(cv(e, "tint", cx));
+    let iterations = (fv(e, "iterations", cx).round() as i32).clamp(3, 7) as usize;
+    // A low falloff keeps the distant, blurrier levels (a wide soft haze); a high falloff lets
+    // them decay, leaving a dense core right at the object's edge.
+    let scatter = (1.0 - 0.9 * ((falloff - 0.1) / 2.9)).clamp(0.0, 1.0);
+
+    // Bright pass, then the downsample cascade.
+    let mut levels = Vec::with_capacity(iterations + 1);
+    levels.push(deep_glow_bright(img, threshold, knee));
+    for i in 0..iterations {
+        let Some(prev) = levels.last() else { break };
+        if prev.w <= 1 && prev.h <= 1 {
+            break;
+        }
+        let next = deep_glow_down(prev, i == 0);
+        levels.push(next);
+    }
+
+    // Upsample cascade: blur the smaller level and add it to the one above.
+    let Some(mut glow) = levels.pop() else { return };
+    while let Some(lower) = levels.pop() {
+        let up = deep_glow_up(&glow, lower.w, lower.h, radius);
+        let mut acc = lower;
+        acc.px.par_iter_mut().zip(up.px.par_iter()).for_each(|(a, b)| *a += *b * scatter);
+        glow = acc;
+    }
+
+    // Composite in linear light, tone map the sum, and let the halo extend the alpha.
+    let gain = [exposure * tint[0], exposure * tint[1], exposure * tint[2]];
+    img.px.par_chunks_mut(4).zip(glow.px.par_chunks(4)).for_each(|(p, g)| {
+        let a = p[3];
+        let base = if a > 1e-6 { [p[0] / a, p[1] / a, p[2] / a] } else { [0.0; 3] };
+        let add = [g[0] * gain[0], g[1] * gain[1], g[2] * gain[2]];
+        let m = add[0].max(add[1]).max(add[2]).clamp(0.0, 1.0);
+        let oa = (a + (1.0 - a) * m).clamp(0.0, 1.0);
+        for c in 0..3 {
+            p[c] = aces(base[c] + add[c]) * oa;
+        }
+        p[3] = oa;
+    });
+}
+
 /// Lens Flare (26.5 rebuild): core glow, halo, ghosts along the line through the frame centre and
 /// a lens-type-dependent streak; tinted by Flare Color, scaled by Size.
 pub fn lens_flare(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
