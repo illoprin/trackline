@@ -26,15 +26,17 @@
 //!
 //! Only the **selected** clips are touched: the audio clip that drives the detection and every
 //! picture the editor selected with it (selecting through the Timeline brings a link group along).
-//! No other track is rippled, not even a sync-locked one, so the tracks above and below stay where
-//! they are. The run needs exactly one audio clip in the selection.
+//! The ripple stays inside each processed clip: its own pieces slide left to close the gaps, while a
+//! clip that merely follows it on the track keeps its place, so a later linked picture never loses
+//! sync. No other track moves, not even a sync-locked one. The run needs exactly one audio clip in
+//! the selection.
 //!
 //! `clip.silenceRanges` is the read-only twin the dialog draws its overlay from: the same detection
 //! without changing anything, reporting both the ranges that would be **removed** and the speech
 //! that would be **kept**, so the dialog can show the editor what it is about to cut.
 
 use filmcraft_edit as edit;
-use filmcraft_project::{ClipId, EffectKind, Sequence, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
+use filmcraft_project::{ClipId, EffectKind, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use serde_json::{Value, json};
@@ -299,17 +301,58 @@ fn set_fade_in(q: &mut Sequence, track: TrackId, clip: ClipId, duration: Tick, c
     }
 }
 
-/// Remove `range` on exactly `tracks` and close the gap. Unlike [`edit::extract`], no sync-locked
-/// track is rippled and no caption track moves: Remove Silence changes only the clips the editor
-/// selected, never the tracks above or below them.
-fn extract_targeted(q: &mut Sequence, tracks: &[TrackId], range: TimeRange, ctx: &mut edit::EditCtx) {
+/// The span each selected clip covered, with its track, when the run began. The ripple is bounded
+/// by these spans (see [`shift_clip_fragments`]), so only pieces of the clips the editor selected
+/// move and a clip that merely follows them keeps its place.
+fn clip_spans(s: &Session, p: &Value) -> Vec<(TrackId, Tick, Tick)> {
+    let Some(q) = s.active_sequence() else { return Vec::new() };
+    let mut out = Vec::new();
+    for c in clips_p(s, p) {
+        if let Some((tid, it)) = q.find_item(c) {
+            out.push((tid, it.start, it.end()));
+        }
+    }
+    out
+}
+
+/// Slide the pieces of the processed clips that begin at or after `range`'s end left by the range's
+/// length, leaving every other clip on the track where it is. A piece belongs to the processed clips
+/// when it lies inside one of their spans ([`clip_spans`]) and that span overlaps the range, so a
+/// clip that only follows the range keeps its place and a later linked picture keeps its sync.
+fn shift_clip_fragments(tr: &mut Track, range: TimeRange, spans: &[(Tick, Tick)]) {
+    let delta = -range.duration;
+    if delta == Tick::ZERO {
+        return;
+    }
+    let owns = |i: &TrackItem| spans.iter().any(|&(s, e)| TimeRange::from_bounds(s, e).overlaps(&range) && i.start >= range.end() && i.end() <= e);
+    let mut moved: Vec<ClipId> = Vec::new();
+    for i in &mut tr.items {
+        if owns(i) {
+            moved.push(i.id);
+            i.start += delta;
+        }
+    }
+    for x in &mut tr.transitions {
+        let on_moved = x.from.is_some_and(|c| moved.contains(&c)) || x.to.is_some_and(|c| moved.contains(&c));
+        if x.start >= range.end() && on_moved {
+            x.start += delta;
+        }
+    }
+    tr.sort();
+}
+
+/// Remove `range` on the tracks the selected clips sit on and close the gaps inside each processed
+/// clip only. Unlike [`edit::extract`], no sync-locked track is rippled and no clip the editor did
+/// not select moves: only the pieces of the processed clips that follow the range slide left.
+fn extract_targeted(q: &mut Sequence, tracks: &[TrackId], spans: &[(TrackId, Tick, Tick)], range: TimeRange, ctx: &mut edit::EditCtx) {
     let mut links = std::collections::HashMap::new();
     for tr in q.all_tracks_mut() {
         if tr.locked || !tracks.contains(&tr.id) {
             continue;
         }
         edit::clear_track_range(tr, range, ctx, &mut links);
-        edit::shift_track_from(tr, range.end(), -range.duration);
+        let bounds: Vec<(Tick, Tick)> = spans.iter().filter(|(t, _, _)| *t == tr.id).map(|(_, s, e)| (*s, *e)).collect();
+        shift_clip_fragments(tr, range, &bounds);
     }
 }
 
@@ -328,6 +371,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     // the fade is a length of time, not a whole number of frames
     let fade = Tick((crossfade_ms / 1000.0 * TICKS_PER_SECOND as f64).round() as i64);
     let tracks = plan.tracks.clone();
+    let spans = clip_spans(s, p);
     let audio_tracks: Vec<TrackId> =
         plan.tracks.iter().copied().filter(|t| s.active_sequence().and_then(|q| q.track(*t)).is_some_and(|tr| tr.kind == TrackKind::Audio)).collect();
     let ranges = plan.ranges.clone();
@@ -338,7 +382,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             if remove_empty_space {
-                extract_targeted(q, &tracks, *r, ctx);
+                extract_targeted(q, &tracks, &spans, *r, ctx);
             } else {
                 edit::lift(q, &tracks, *r, ctx);
             }
