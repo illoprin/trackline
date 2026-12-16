@@ -378,34 +378,60 @@ fn deep_glow_down(src: &Image, karis: bool) -> Image {
 }
 
 /// Upsample `src` to `dw`×`dh` with a 3×3 tent filter (clamp-to-edge). `radius` scales the
-/// sampling step in source texels, so it sets how far the light spreads.
+/// sampling step in source texels, so it sets how far the light spreads. The tent is separable,
+/// so a horizontal pass (into `dw`×`src.h`) runs first and a vertical pass second: six 1-D taps
+/// per output pixel instead of nine 2-D ones.
 fn deep_glow_up(src: &Image, dw: usize, dh: usize, radius: f32) -> Image {
-    let mut out = Image::new(dw, dh);
-    if dw == 0 || dh == 0 {
-        return out;
+    if dw == 0 || dh == 0 || src.w == 0 || src.h == 0 {
+        return Image::new(dw, dh);
     }
-    let (sx, sy) = (src.w as f32 / dw as f32, src.h as f32 / dh as f32);
     let step = radius.max(0.0);
+    let sx = src.w as f32 / dw as f32;
+    let mut mid = Image::new(dw, src.h);
+    mid.px.par_chunks_mut(dw * 4).enumerate().for_each(|(y, row)| {
+        let s = &src.px[y * src.w * 4..(y + 1) * src.w * 4];
+        for x in 0..dw {
+            let u = (x as f32 + 0.5) * sx;
+            let (a, b, c) = (bilinear_row(s, src.w, u - step), bilinear_row(s, src.w, u), bilinear_row(s, src.w, u + step));
+            for k in 0..4 {
+                row[x * 4 + k] = (a[k] + 2.0 * b[k] + c[k]) * 0.25;
+            }
+        }
+    });
+    let sy = src.h as f32 / dh as f32;
+    let mut out = Image::new(dw, dh);
     out.px.par_chunks_mut(dw * 4).enumerate().for_each(|(y, row)| {
         let v = (y as f32 + 0.5) * sy;
         for x in 0..dw {
-            let u = (x as f32 + 0.5) * sx;
-            let mut acc = [0.0f32; 4];
-            for (dy, wy) in [(-1.0f32, 1.0f32), (0.0, 2.0), (1.0, 1.0)] {
-                for (dx, wx) in [(-1.0f32, 1.0f32), (0.0, 2.0), (1.0, 1.0)] {
-                    let s = src.sample_bilinear_clamped(u + dx * step, v + dy * step);
-                    let k = wx * wy;
-                    for c in 0..4 {
-                        acc[c] += s[c] * k;
-                    }
-                }
-            }
-            for c in 0..4 {
-                row[x * 4 + c] = acc[c] * (1.0 / 16.0);
+            let (a, b, c) = (bilinear_col(&mid, x, v - step), bilinear_col(&mid, x, v), bilinear_col(&mid, x, v + step));
+            for k in 0..4 {
+                row[x * 4 + k] = (a[k] + 2.0 * b[k] + c[k]) * 0.25;
             }
         }
     });
     out
+}
+
+/// One clamped bilinear sample of `row` (`w` pixels, 4 channels) at continuous x.
+#[inline]
+fn bilinear_row(row: &[f32], w: usize, x: f32) -> [f32; 4] {
+    let f = (x - 0.5).clamp(0.0, w as f32 - 1.0);
+    let i0 = f as usize;
+    let i1 = (i0 + 1).min(w - 1);
+    let t = f - i0 as f32;
+    let (a, b) = (&row[i0 * 4..i0 * 4 + 4], &row[i1 * 4..i1 * 4 + 4]);
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
+
+/// One clamped bilinear sample of column `x` of `mid` (`w`×`h`) at continuous y.
+#[inline]
+fn bilinear_col(mid: &Image, x: usize, y: f32) -> [f32; 4] {
+    let f = (y - 0.5).clamp(0.0, mid.h as f32 - 1.0);
+    let j0 = f as usize;
+    let j1 = (j0 + 1).min(mid.h - 1);
+    let t = f - j0 as f32;
+    let (a, b) = (&mid.px[(j0 * mid.w + x) * 4..(j0 * mid.w + x) * 4 + 4], &mid.px[(j1 * mid.w + x) * 4..(j1 * mid.w + x) * 4 + 4]);
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
 }
 
 /// Deep Glow: a cascaded HDR bloom with a physically-plausible falloff. A soft-knee bright pass
