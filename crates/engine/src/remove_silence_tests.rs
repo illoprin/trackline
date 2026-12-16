@@ -273,6 +273,55 @@ fn only_the_selected_track_ripples() {
     assert_eq!(a2_after, a2_before, "the sync-locked track above is untouched");
 }
 
+/// Ripple closes the gaps inside the processed clip only: a clip that starts after it on the same
+/// track keeps its place instead of sliding into the freed time.
+#[test]
+fn remove_empty_space_leaves_later_clips_in_place() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "rs", "fps": FPS, "audio": 1, "video": 1})).unwrap();
+    let bytes: Arc<[u8]> = crate::previews::write_wav_f32(&tone_then_silence(), SR).into();
+    let item = crate::commands::import_bytes(&mut s, "/tone.wav", bytes, None).unwrap();
+    let first = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    let a1 = ClipId(first["clips"][0].as_u64().unwrap());
+    let later = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 10.0})).unwrap();
+    let a2 = ClipId(later["clips"][0].as_u64().unwrap());
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    let before = s.active_sequence().unwrap().audio_tracks[0].items.iter().find(|i| i.id == a2).unwrap().start;
+    let mut p = raw();
+    p["clips"] = json!([a1.0]);
+    p["removeEmptySpace"] = json!(true);
+    s.execute("clip.removeSilence", p).unwrap();
+    let q = s.active_sequence().unwrap();
+    let after = q.audio_tracks[0].items.iter().find(|i| i.id == a2).unwrap().start;
+    assert_eq!(after, before, "a clip after the processed one keeps its place");
+    assert!(q.audio_tracks[0].items.iter().filter(|i| i.id != a2).count() > 1, "the processed clip still closes its gaps");
+}
+
+/// The reported bug: with ripple on, a later linked pair lost its audio-video sync because the whole
+/// audio track rippled while the picture track did not. Now only the processed clip's own pieces
+/// move, so the pair after it stays together.
+#[test]
+fn remove_empty_space_keeps_a_later_linked_pair_in_sync() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let a0 = q.audio_tracks[0].items[0].id;
+    let a1 = q.audio_tracks[0].items[1].id;
+    let v1 = q.video_tracks[0].items[1].id;
+    let a1_before = q.audio_tracks[0].items.iter().find(|i| i.id == a1).unwrap().start;
+    let v1_before = q.video_tracks[0].items.iter().find(|i| i.id == v1).unwrap().start;
+    assert_eq!(a1_before, v1_before, "the demo's pair starts together");
+    // only the sound is selected: the picture track is not part of the run
+    s.execute("timeline.select", json!({"clips": [a0.0], "linked": false})).unwrap();
+    s.execute("clip.removeSilence", json!({"thresholdDb": 0.0, "preRollMs": 0.0, "postRollMs": 0.0, "holdMs": 0.0, "removeEmptySpace": true})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let a1_after = q.audio_tracks[0].items.iter().find(|i| i.id == a1).unwrap().start;
+    let v1_after = q.video_tracks[0].items.iter().find(|i| i.id == v1).unwrap().start;
+    assert_eq!(a1_after, a1_before, "the later sound keeps its place");
+    assert_eq!(v1_after, v1_before, "and so does its picture");
+    assert_eq!(a1_after, v1_after, "the later pair stays in sync");
+}
+
 /// The run needs exactly one audio clip: two selected audio clips cannot share one detection.
 #[test]
 fn two_selected_audio_clips_are_refused() {
