@@ -45,8 +45,9 @@ fn neutral(id: &str) -> Option<Vec<(&'static str, f32)>> {
         | "mute" | "mastering" | "fft_filter" => vec![],
         "parametric_eq_full" => vec![],
         "dynamics_rack" => vec![("comp_on", 0.0)],
-        "multiband_compressor" => return None, // all-pass, not identity: see its own test
-        "tube_compressor" => return None,      // saturation stage: near-identity at low level, tested separately
+        "multiband_compressor" => return None,    // all-pass, not identity: see its own test
+        "ott_compressor" => vec![("depth", 0.0)], // Depth 0 is the input-gained dry signal
+        "tube_compressor" => return None,         // saturation stage: near-identity at low level, tested separately
         "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "distortion" | "bitcrusher" | "tape_wiggle" | "guitar_suite" | "binauralizer"
         | "convolution_reverb" => {
             vec![("mix", 0.0)]
@@ -70,6 +71,7 @@ const NEW_IDS: &[&str] = &[
     "fft_filter",
     "dynamics_rack",
     "multiband_compressor",
+    "ott_compressor",
     "tube_compressor",
     "chorus_flanger",
     "flanger",
@@ -264,6 +266,41 @@ fn multiband_crossovers_sum_flat_and_bands_compress_independently() {
     let mut s = fx("multiband_compressor", &[("b4_solo", 1.0), ("b4_ratio", 1.0)]);
     assert!(tone_db(s.as_mut(), 200.0, 0.25) < -40.0);
     assert!(tone_db(s.as_mut(), 16000.0, 0.25).abs() < 0.5);
+}
+
+#[test]
+fn ott_compressor_lifts_quiet_and_tames_loud() {
+    // A quiet mid-band tone is pushed up by the upward compressor; a loud one is pulled down by the
+    // downward compressor, so the output dynamic range is far smaller than the input's.
+    let quiet = db_to_gain(-50.0);
+    let dry = tone_db(fx("ott_compressor", &[("depth", 0.0)]).as_mut(), 1000.0, quiet);
+    assert!(dry.abs() < 0.05, "Depth 0 is the dry signal: {dry}");
+    let wet = tone_db(fx("ott_compressor", &[]).as_mut(), 1000.0, quiet);
+    assert!(wet > dry + 6.0, "upward compression should lift −50 dBFS: dry {dry} wet {wet}");
+    // Upward Strength 0 removes the lift (the band keeps only its base output gain).
+    let no_up = tone_db(fx("ott_compressor", &[("up_strength", 0.0)]).as_mut(), 1000.0, quiet);
+    assert!(wet > no_up + 4.0, "Upward Strength should control the lift: {no_up} → {wet}");
+
+    let loud = db_to_gain(-6.0);
+    let loud_out = tone_db(fx("ott_compressor", &[]).as_mut(), 1000.0, loud);
+    assert!(loud_out < -6.0, "downward compression should tame −6 dBFS: {loud_out}");
+    // 44 dB more input gives far less output: the range is compressed.
+    assert!(loud_out - wet < 30.0, "dynamic range not compressed: {wet} → {loud_out}");
+}
+
+#[test]
+fn ott_compressor_time_scales_the_ballistics() {
+    // Downward only (so the upward onset boost does not confuse the measurement): a 10 % Time
+    // reaches its gain reduction much sooner than a 1000 % one over the first 10 ms of a burst.
+    let burst = |time: f32| {
+        let mut e = fx("ott_compressor", &[("depth", 100.0), ("time", time), ("up_strength", 0.0), ("down_strength", 200.0)]);
+        let x = sine(1000.0, 0.8, SR as f64, 4800, 0.0);
+        let (y, _) = run(e.as_mut(), &x, &x);
+        rms(&y[..480])
+    };
+    let fast = burst(10.0);
+    let slow = burst(1000.0);
+    assert!(fast < slow * 0.9, "a fast Time should reduce the burst sooner: fast {fast} slow {slow}");
 }
 
 #[test]

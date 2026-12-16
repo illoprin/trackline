@@ -114,6 +114,23 @@ fn multiband() -> Vec<ParamDef> {
     v
 }
 
+/// OTT Compressor: aggressive three-band upward + downward compressor. Parameter groups follow
+/// the controls (depth/time, input and output, compression strengths, per-band output offsets).
+fn ott_compressor() -> Vec<ParamDef> {
+    let mut v = Vec::new();
+    v.extend(group("Depth & Time", vec![pct("depth", "Depth", 100.0, 0.0, 100.0), pct("time", "Time", 100.0, 10.0, 1000.0)]));
+    v.extend(group("Input & Output", vec![db("in_gain", "In Gain", 0.0, -24.0, 24.0), db("out_gain", "Out Gain", 0.0, -24.0, 24.0)]));
+    v.extend(group(
+        "Compression",
+        vec![pct("up_strength", "Upward Strength", 100.0, 0.0, 200.0), pct("down_strength", "Downward Strength", 100.0, 0.0, 200.0)],
+    ));
+    v.extend(group(
+        "Band Gains",
+        vec![db("low_gain", "Low Gain", 0.0, -24.0, 24.0), db("mid_gain", "Mid Gain", 0.0, -24.0, 24.0), db("high_gain", "High Gain", 0.0, -24.0, 24.0)],
+    ));
+    v
+}
+
 fn dynamics() -> Vec<ParamDef> {
     let mut v = group(
         "Auto Gate",
@@ -307,6 +324,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             ],
         ),
         audio("multiband_compressor", "Multiband Compressor", A_AMP, multiband()),
+        audio("ott_compressor", "OTT Compressor", A_AMP, ott_compressor()),
         audio(
             "single_band_compressor",
             "Single-band Compressor",
@@ -633,7 +651,7 @@ fn mute_param() -> ParamDef {
 }
 
 /// Ids of the effects Premiere lists in its Audio Effects bin (excluding Audio Units).
-pub const PREMIERE_AUDIO_EFFECTS: [&str; 53] = [
+pub const PREMIERE_AUDIO_EFFECTS: [&str; 54] = [
     "amplify",
     "channel_mixer_a",
     "channel_volume_a",
@@ -642,6 +660,7 @@ pub const PREMIERE_AUDIO_EFFECTS: [&str; 53] = [
     "dynamics",
     "hard_limiter",
     "multiband_compressor",
+    "ott_compressor",
     "single_band_compressor",
     "tube_compressor",
     "analog_delay",
@@ -741,6 +760,28 @@ mod tests {
         }
         for id in ["post_filter", "post_resonance", "mix", "output"] {
             assert_eq!(group(id), Some("Tone & Output"), "{id}");
+        }
+    }
+
+    #[test]
+    fn ott_compressor_has_its_control_groups_and_in_amplitude_bin() {
+        let d = find_effect("ott_compressor").unwrap();
+        assert_eq!(d.kind, EffectKind::Audio);
+        assert_eq!(d.category, &["Audio Effects", "Amplitude and Compression"]);
+        let ids: Vec<&str> = d.params.iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["depth", "time", "in_gain", "out_gain", "up_strength", "down_strength", "low_gain", "mid_gain", "high_gain"]);
+        let group = |id: &str| d.param(id).unwrap().group;
+        for id in ["depth", "time"] {
+            assert_eq!(group(id), Some("Depth & Time"), "{id}");
+        }
+        for id in ["in_gain", "out_gain"] {
+            assert_eq!(group(id), Some("Input & Output"), "{id}");
+        }
+        for id in ["up_strength", "down_strength"] {
+            assert_eq!(group(id), Some("Compression"), "{id}");
+        }
+        for id in ["low_gain", "mid_gain", "high_gain"] {
+            assert_eq!(group(id), Some("Band Gains"), "{id}");
         }
     }
 

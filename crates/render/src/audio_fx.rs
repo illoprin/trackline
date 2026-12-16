@@ -206,6 +206,7 @@ pub const DIRECT: &[(&str, &str, f64)] = &[
     ("dynamics_rack", "dynamics_rack", 1.0),
     ("gate", "noise_gate", 0.2),
     ("multiband_compressor", "multiband_compressor", 1.0),
+    ("ott_compressor", "ott_compressor", 1.0),
     ("tube_compressor", "tube_compressor", 1.5),
     ("fft_filter", "fft_filter", 0.1),
     ("graphic_eq", "graphic_eq_10", 0.1),
@@ -440,7 +441,7 @@ mod tests {
             fx.process(&mut [&mut l, &mut r]);
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{}", d.id);
         }
-        assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
+        assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 54);
     }
 
     #[test]

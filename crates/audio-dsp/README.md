@@ -72,6 +72,7 @@ id, name, range, default, `Unit`, log-scale hint and choice labels so UIs can be
 | `fft_filter` | 8-point gain curve (log-frequency, linear or smoothstep), applied zero-phase by √Hann STFT at 75 % overlap (latency = FFT size) |
 | `dynamics_rack` | Dynamics: auto gate (hold) → expander → compressor (auto make-up) → limiter (soft clip), stereo-linked; `transfer_db` gives the static curve |
 | `multiband_compressor` | 4 bands with LR4 crossovers and all-pass phase compensation (bands sum to an all-pass: flat magnitude), per-band threshold/ratio/attack/release/gain/solo/bypass, output limiter, channel link |
+| `ott_compressor` | OTT: 3 bands (LR4 crossovers at 88.3 Hz / 2500 Hz + all-pass phase compensation) each running a downward compressor above `Above Threshold` and an upward one below `Below Threshold` (6 dB soft knee, upward capped at +30 dB); fixed per-band voicing, Depth (dry/wet), Time (attack/release scale), In/Out gain, Upward/Downward Strength, per-band output-gain offsets |
 | `tube_compressor` | RMS detector, 10 dB soft knee, program-dependent release, gentle `tanh(x/2)·2` saturation |
 | `chorus_flanger` | chorus (3 voices, 15–35 ms) or flanger (0.3–5 ms, feedback), transience emphasis, mix |
 | `flanger` | initial/final delay sweep, stereo phasing, ±feedback, inverted / special / sinusoidal modes |

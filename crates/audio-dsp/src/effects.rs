@@ -8,6 +8,7 @@ pub(crate) mod essential;
 pub(crate) mod filters;
 pub(crate) mod modulation;
 pub(crate) mod multiband;
+pub(crate) mod ott;
 pub(crate) mod pitch;
 pub(crate) mod restoration;
 pub(crate) mod reverbs;
@@ -26,6 +27,7 @@ pub(crate) use essential::{DeReverb, SpeechEnhance, StereoWidth};
 pub(crate) use filters::{FftFilter, FullParametricEq, GraphicEq, NotchFilter, ScientificFilter};
 pub(crate) use modulation::{AnalogDelay, ChorusFlanger, Flanger, MultitapDelay, Phaser, TapeWiggle};
 pub(crate) use multiband::{DynamicsRack, MultibandCompressor, TubeCompressor};
+pub(crate) use ott::OttCompressor;
 pub use pitch::PitchShifter;
 pub(crate) use restoration::{DeHum, DeNoise};
 pub(crate) use reverbs::{ConvolutionReverb, SurroundReverb};
@@ -128,6 +130,7 @@ static REGISTRY: &[EffectInfo] = &[
     entry!("fft_filter", "FFT Filter", Filter, FftFilter),
     entry!("dynamics_rack", "Dynamics", Dynamics, DynamicsRack),
     entry!("multiband_compressor", "Multiband Compressor", Dynamics, MultibandCompressor),
+    entry!("ott_compressor", "OTT Compressor", Dynamics, OttCompressor),
     entry!("tube_compressor", "Tube-modeled Compressor", Dynamics, TubeCompressor),
     entry!("chorus_flanger", "Chorus/Flanger", Modulation, ChorusFlanger),
     entry!("flanger", "Flanger", Modulation, Flanger),
